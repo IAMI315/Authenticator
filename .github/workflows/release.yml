@@ -1,4 +1,4 @@
-name: Build and update latest release
+name: Build and publish versioned release
 
 on:
   push:
@@ -118,10 +118,13 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Update GitHub latest release
+    name: Publish GitHub release
     needs: [build-pc, build-android]
     runs-on: ubuntu-latest
     steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
       - name: Download desktop package
         uses: actions/download-artifact@v4
         with:
@@ -134,29 +137,34 @@ jobs:
           name: authenticator-android
           path: release
 
-      - name: Write release checksums
-        run: sha256sum release/* > release/SHA256SUMS.txt
-
-      - name: Replace latest release assets
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Authenticator latest
-          body: |
-            Automated build from `${{ github.sha }}`.
-
-            Assets:
-            - Windows desktop EXE
-            - Android arm64-v8a debug APK
-            - SHA-256 checksum files
-          draft: false
-          prerelease: false
-          make_latest: true
-          files: |
-            release/AuthenticatorDesktop.exe
-            release/AuthenticatorMobile-*-arm64-v8a-debug.apk
-            release/SHA256SUMS-PC.txt
-            release/SHA256SUMS-Android.txt
-            release/SHA256SUMS.txt
-          fail_on_unmatched_files: true
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload to draft and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Authenticator-PC-Python/pyproject.toml", "rb"))["project"]["version"])')
+          tag="v$version"
+          apk="AuthenticatorMobile-$version-arm64-v8a-debug.apk"
+          notes="Automated build from $GITHUB_SHA."
+          existing=$(gh release view "$tag" --json body,isDraft 2>/dev/null || true)
+          if [[ -n "$existing" ]]; then
+            if [[ "$(jq -r .body <<< "$existing")" != "$notes" ]]; then
+              echo "Release $tag belongs to a different commit. Increase the application version."
+              exit 1
+            fi
+            if [[ "$(jq -r .isDraft <<< "$existing")" == false ]]; then
+              echo "Release $tag is already published."
+              exit 0
+            fi
+          fi
+          (
+            cd release
+            sha256sum AuthenticatorDesktop.exe "$apk" SHA256SUMS-PC.txt SHA256SUMS-Android.txt > SHA256SUMS.txt
+          )
+          if [[ -z "$existing" ]]; then
+            gh release create "$tag" --target "$GITHUB_SHA" --draft --title "Authenticator $version" --notes "$notes"
+          fi
+          gh release upload "$tag" --clobber \
+            release/AuthenticatorDesktop.exe "release/$apk" \
+            release/SHA256SUMS-PC.txt release/SHA256SUMS-Android.txt release/SHA256SUMS.txt
+          gh release edit "$tag" --draft=false --latest
