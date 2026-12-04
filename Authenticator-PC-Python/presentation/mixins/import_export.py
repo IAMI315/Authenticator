@@ -27,36 +27,31 @@ from presentation.styles import UI_FONT, center_dialog, configure_dialog_surface
 class ImportExportMixin(WindowMixin):
     """连接文件/文本对话框、解析器、导入服务和导出格式的控制器。"""
 
-    def _add_imported_entries(self, bundle: ImportBundle) -> ImportResult | None:
+    def _selected_account_ids_for_export(self) -> set[str] | None:
+        """Return checked classic-table accounts, or ``None`` for export-all."""
+
+        table = getattr(self, "otp_table", None)
+        if table is None:
+            return None
+        selected = {str(entry_id) for entry_id in table.selection() if str(entry_id)}
+        return selected or None
+
+    def _add_imported_entries(self, bundle: ImportBundle, *, show_result: bool = False) -> ImportResult | None:
         """把后台解析结果交给事务导入服务，并汇总账号/分组/警告提示。"""
 
         try:
             result = self.import_service.import_bundle(bundle)
-        except (VaultError, ValueError) as error:
+        except (OSError, VaultError, ValueError) as error:
             messagebox.showerror(APP_NAME, f"导入失败：{error}", parent=self)
             return None
-        if result.accounts_added or result.groups_added or result.passwords_added or result.servers_added:
+        if result.changed:
             self.refresh_tree()
-        message = f"已导入 {result.accounts_added} 个账号。"
-        if result.groups_added:
-            message += f"已导入 {result.groups_added} 个分组。"
-        if result.duplicates_skipped:
-            message += f"已跳过 {result.duplicates_skipped} 个重复账号。"
-        if result.passwords_added:
-            message += f"已导入 {result.passwords_added} 条密码。"
-        if result.password_groups_added:
-            message += f"已导入 {result.password_groups_added} 个密码分组。"
-        if result.password_duplicates_skipped:
-            message += f"已跳过 {result.password_duplicates_skipped} 条重复密码。"
-        if result.servers_added:
-            message += f"已导入 {result.servers_added} 台服务器。"
-        if result.server_duplicates_skipped:
-            message += f"已跳过 {result.server_duplicates_skipped} 台重复服务器。"
-        if bundle.warnings:
-            message += f"已跳过 {len(bundle.warnings)} 条不支持或无效的记录。"
-        self._show_status(message, clear_after=10_000)
-        if bundle.warnings:
-            messagebox.showwarning(APP_NAME, message, parent=self)
+        message = result.summary(len(bundle.warnings))
+        self._show_status(" ".join(message.splitlines()), clear_after=10_000)
+        if bundle.warnings or result.has_conflicts:
+            messagebox.showwarning("导入结果", message, parent=self)
+        elif show_result:
+            messagebox.showinfo("导入结果", message, parent=self)
         return result
 
     def import_file(self) -> None:
@@ -66,7 +61,7 @@ class ImportExportMixin(WindowMixin):
             return
         selected = filedialog.askopenfilename(
             parent=self,
-            title="导入验证器备份",
+            title="增量导入验证器备份",
             filetypes=(("备份文件", "*.authbak *.json *.txt"), ("所有文件", "*.*")),
         )
         if not selected:
@@ -76,6 +71,9 @@ class ImportExportMixin(WindowMixin):
 
             return self.backup_service.load(selected, passphrase)
 
+        def finish_import(bundle: ImportBundle) -> None:
+            self._add_imported_entries(bundle, show_result=True)
+
         def import_failed(error: Exception) -> None:
             """在主线程呈现读取或解析失败。"""
 
@@ -83,7 +81,7 @@ class ImportExportMixin(WindowMixin):
                 password = PasswordDialog.ask(
                     self,
                     "解密备份",
-                    "此备份来自另一台电脑或不同的 Windows 用户。请输入生成备份时的主密码。",
+                    "请输入生成此备份时使用的主密码。",
                     min_length=MIN_MASTER_PASSWORD_LENGTH,
                 )
                 if password is None:
@@ -91,7 +89,7 @@ class ImportExportMixin(WindowMixin):
                     return
                 self._run_background_operation(
                     lambda: load_import(password),
-                    self._add_imported_entries,
+                    finish_import,
                     status="正在解密并解析备份...",
                     on_error=lambda nested_error: messagebox.showerror(
                         APP_NAME, f"导入失败：{nested_error}", parent=self
@@ -102,7 +100,7 @@ class ImportExportMixin(WindowMixin):
 
         self._run_background_operation(
             load_import,
-            self._add_imported_entries,
+            finish_import,
             status="正在读取并解析备份...",
             on_error=import_failed,
         )
@@ -132,12 +130,15 @@ class ImportExportMixin(WindowMixin):
 
         self.export_encrypted_backup()
 
-    def export_encrypted_backup(self) -> None:
+    def export_encrypted_backup(self, account_ids: set[str] | None = None) -> None:
         """无密码提示地导出可由 DPAPI 或源主密码恢复的加密备份。"""
 
         if not self._guard_unlocked():
             return
-        if not self.vault.entries and not self.vault.password_entries and not self.vault.server_profiles:
+        selected_entries = list(self.vault.entries) if account_ids is None else [
+            entry for entry in self.vault.entries if entry.id in account_ids
+        ]
+        if not selected_entries and (account_ids is not None or (not self.vault.password_entries and not self.vault.server_profiles)):
             self._show_status("暂无账号、密码或服务器可导出。")
             return
         selected = filedialog.asksaveasfilename(
@@ -149,11 +150,11 @@ class ImportExportMixin(WindowMixin):
         )
         if not selected:
             return
-        account_count = len(self.vault.entries)
-        password_count = len(self.vault.password_entries)
-        server_count = len(self.vault.server_profiles)
+        account_count = len(selected_entries)
+        password_count = len(self.vault.password_entries) if account_ids is None else 0
+        server_count = len(self.vault.server_profiles) if account_ids is None else 0
         self._run_background_operation(
-            lambda: self.backup_service.export_encrypted(selected, self.vault),
+            lambda: self.backup_service.export_encrypted(selected, self.vault, account_ids),
             lambda _result: self._show_status(
                 f"已加密导出 {account_count} 个账号、{password_count} 条密码和 {server_count} 台服务器。"
             ),
@@ -161,12 +162,15 @@ class ImportExportMixin(WindowMixin):
             on_error=lambda error: messagebox.showerror(APP_NAME, f"导出失败：{error}", parent=self),
         )
 
-    def export_plain_backup(self) -> None:
+    def export_plain_backup(self, account_ids: set[str] | None = None) -> None:
         """确认明文密钥风险后，将桌面版 JSON 备份写入用户选择的文件。"""
 
         if not self._guard_unlocked():
             return
-        if not self.vault.entries and not self.vault.password_entries and not self.vault.server_profiles:
+        selected_entries = list(self.vault.entries) if account_ids is None else [
+            entry for entry in self.vault.entries if entry.id in account_ids
+        ]
+        if not selected_entries and (account_ids is not None or (not self.vault.password_entries and not self.vault.server_profiles)):
             self._show_status("暂无账号、密码或服务器可导出。")
             return
         if not messagebox.askyesno(
@@ -185,9 +189,9 @@ class ImportExportMixin(WindowMixin):
         )
         if not selected:
             return
-        account_count = len(self.vault.entries)
-        password_count = len(self.vault.password_entries)
-        server_count = len(self.vault.server_profiles)
+        account_count = len(selected_entries)
+        password_count = len(self.vault.password_entries) if account_ids is None else 0
+        server_count = len(self.vault.server_profiles) if account_ids is None else 0
 
         def export_failed(error: Exception) -> None:
             """在主线程呈现备份写入失败。"""
@@ -195,7 +199,7 @@ class ImportExportMixin(WindowMixin):
             messagebox.showerror(APP_NAME, f"导出失败：{error}", parent=self)
 
         self._run_background_operation(
-            lambda: self.backup_service.export_plain(selected, self.vault),
+            lambda: self.backup_service.export_plain(selected, self.vault, account_ids),
             lambda _result: self._show_status(
                 f"已导出 {account_count} 个账号、{password_count} 条密码和 {server_count} 台去敏服务器资料。"
             ),
@@ -203,12 +207,15 @@ class ImportExportMixin(WindowMixin):
             on_error=export_failed,
         )
 
-    def export_uris(self) -> None:
+    def export_uris(self, account_ids: set[str] | None = None) -> None:
         """确认风险后导出一行一个的标准 otpauth URI 文本文件。"""
 
         if not self._guard_unlocked():
             return
-        if not self.vault.entries:
+        entries = list(self.vault.entries) if account_ids is None else [
+            entry for entry in self.vault.entries if entry.id in account_ids
+        ]
+        if not entries:
             self._show_status("暂无账号可导出。")
             return
         if not messagebox.askyesno(
@@ -226,8 +233,6 @@ class ImportExportMixin(WindowMixin):
         )
         if not selected:
             return
-        entries = list(self.vault.entries)
-
         def write_uris() -> int:
             """工作线程函数：在内存快照中序列化 URI 后写入目标文件。"""
 
@@ -246,12 +251,15 @@ class ImportExportMixin(WindowMixin):
             on_error=export_failed,
         )
 
-    def export_google_authenticator_qr(self) -> None:
+    def export_google_authenticator_qr(self, account_ids: set[str] | None = None) -> None:
         """Generate Google-compatible migration QR batches for all OTP accounts."""
 
         if not self._guard_unlocked():
             return
-        if not self.vault.entries:
+        entries = list(self.vault.entries) if account_ids is None else [
+            entry for entry in self.vault.entries if entry.id in account_ids
+        ]
+        if not entries:
             self._show_status("暂无验证码账号可导出。")
             return
         if not messagebox.askyesno(
@@ -260,8 +268,6 @@ class ImportExportMixin(WindowMixin):
             parent=self,
         ):
             return
-        entries = list(self.vault.entries)
-
         def show_export(export: GoogleAuthenticatorExport) -> None:
             GoogleAuthenticatorExportDialog(self, export)
             message = f"已生成 {len(export.uris)} 张二维码，共 {export.accounts_exported} 个账号。"

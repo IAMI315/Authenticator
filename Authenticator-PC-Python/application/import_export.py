@@ -24,6 +24,7 @@ class ImportBundle:
     password_groups: list[PasswordGroup] = field(default_factory=list)
     server_profiles: list[ServerProfile] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    is_backup: bool = False
 
 
 class BackupPasswordRequiredError(ValueError):
@@ -96,10 +97,9 @@ def parse_import_text(text: str) -> ImportBundle:
     raw_server_profiles: list[Any] = []
     if isinstance(document, list):
         raw_entries = document
-    elif isinstance(document, dict) and (
-        isinstance(document.get("entries"), list)
-        or isinstance(document.get("password_entries"), list)
-        or isinstance(document.get("server_profiles"), list)
+    elif isinstance(document, dict) and any(
+        isinstance(document.get(key), list)
+        for key in ("entries", "groups", "password_entries", "password_groups", "server_profiles")
     ):
         raw_entries = document.get("entries", []) if isinstance(document.get("entries"), list) else []
         raw_groups = document.get("groups", []) if isinstance(document.get("groups"), list) else []
@@ -178,20 +178,11 @@ def parse_import_text(text: str) -> ImportBundle:
             password_entries.append(PasswordEntry.from_dict(raw_entry))
         except (TypeError, ValueError):
             warnings.append(f"第 {position} 条密码记录无效")
-    seen_server_ids: set[str] = set()
-    seen_server_identities: set[tuple[str, str, int, str]] = set()
     for position, raw_profile in enumerate(raw_server_profiles, start=1):
         try:
-            profile = ServerProfile.from_dict(raw_profile)
+            server_profiles.append(ServerProfile.from_dict(raw_profile))
         except (TypeError, ValueError):
             warnings.append(f"第 {position} 个服务器记录无效")
-            continue
-        if profile.id in seen_server_ids or profile.connection_identity in seen_server_identities:
-            warnings.append(f"第 {position} 个服务器记录重复")
-            continue
-        seen_server_ids.add(profile.id)
-        seen_server_identities.add(profile.connection_identity)
-        server_profiles.append(profile)
-    if not entries and not password_entries and not server_profiles:
-        raise ValueError("备份中没有可用账号、密码或服务器记录")
-    return ImportBundle(entries, groups, password_entries, password_groups, server_profiles, warnings)
+    if not any((entries, groups, password_entries, password_groups, server_profiles)):
+        raise ValueError("备份中没有可用账号、密码、分组或服务器记录")
+    return ImportBundle(entries, groups, password_entries, password_groups, server_profiles, warnings, is_backup=True)

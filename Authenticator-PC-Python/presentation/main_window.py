@@ -45,6 +45,7 @@ from presentation.compact_window import CompactWindow
 from presentation.constants import (
     ALL_ACCOUNTS_LABEL,
     APP_NAME,
+    APP_VERSION,
     MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
 )
@@ -99,7 +100,7 @@ class MainWindow(
         super().__init__()
         self.dpi_context = dpi_context or DpiContext()
         self.dpi_context.refresh_for_window(self)
-        self.title(APP_NAME)
+        self.title(f"{APP_NAME} {APP_VERSION}")
         # 基础设施对象：路径、保险库、设置、扫码和后台线程均在此处集中创建。
         self.data_directory = data_directory or application_data_directory()
         # Temporary test and screenshot vaults retain the deterministic native

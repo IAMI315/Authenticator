@@ -81,7 +81,7 @@ class PythonGateway(context: Context) {
     fun trustServerHostKey(json: String) = call("trust_server_host_key", json)
     fun resetServerHostKey(id: String) = call("reset_server_host_key", id)
     fun generatePassword(json: String) = call("generate_password", json)
-    fun exportGoogleAuthenticator() = call("export_google_authenticator")
-    fun exportBackup(encrypted: Boolean) = call("export_backup", encrypted)
+    fun exportGoogleAuthenticator(accountIds: String = "") = call("export_google_authenticator", accountIds)
+    fun exportBackup(encrypted: Boolean, accountIds: String = "") = call("export_backup", encrypted, accountIds)
     fun importBackup(content: String, password: String) = call("import_backup", content, password)
 }

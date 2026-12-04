@@ -5,10 +5,16 @@ Authenticator-PC-Python/release/data/
 **/device.key
 **/settings.json
 **/*.authbak
+authenticator-backup.json
+authenticator-backup-*.json
+authenticator-selected-accounts*.json
+authenticator-otpauth-*.txt
 *.key
 *.pem
 *.pfx
 *.p12
+*.jks
+*.keystore
 .env
 .env.*
 

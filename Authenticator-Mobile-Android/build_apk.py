@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -12,7 +13,6 @@ ROOT = Path(__file__).resolve().parent
 PROJECT_TOOLS = ROOT / ".build-tools"
 USER_TOOLS = Path(os.environ.get("LOCALAPPDATA", "")) / "AuthenticatorBuildTools"
 TOOL_ROOTS = (PROJECT_TOOLS, USER_TOOLS)
-OUTPUT = ROOT / "release" / "AuthenticatorMobile-1.4.25-arm64-v8a-debug.apk"
 
 
 def _tool_directory(*names: str) -> Path:
@@ -86,17 +86,23 @@ def main() -> int:
         check=True,
     )
 
-    source = ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
-    OUTPUT.parent.mkdir(exist_ok=True)
-    shutil.copy2(source, OUTPUT)
-    for old_apk in OUTPUT.parent.glob("AuthenticatorMobile-*.apk"):
-        if old_apk != OUTPUT:
-            old_apk.unlink()
-    digest = hashlib.sha256(OUTPUT.read_bytes()).hexdigest().upper()
-    print(f"APK: {OUTPUT}")
-    print(f"Size: {OUTPUT.stat().st_size / (1024 * 1024):.2f} MiB")
-    print(f"SHA-256: {digest}")
+    publish_apk()
     return 0
+
+
+def publish_apk() -> None:
+    apk_directory = ROOT / "app" / "build" / "outputs" / "apk" / "debug"
+    metadata = json.loads((apk_directory / "output-metadata.json").read_text(encoding="utf-8"))
+    [apk] = metadata["elements"]
+    source = apk_directory / apk["outputFile"]
+    output = ROOT / "release" / f"AuthenticatorMobile-{apk['versionName']}-arm64-v8a-debug.apk"
+    output.parent.mkdir(exist_ok=True)
+    shutil.copy2(source, output)
+    digest = hashlib.sha256(output.read_bytes()).hexdigest().upper()
+    (output.parent / "SHA256SUMS-Android.txt").write_text(f"{digest}  {output.name}\n", encoding="ascii")
+    print(f"APK: {output}")
+    print(f"Size: {output.stat().st_size / (1024 * 1024):.2f} MiB")
+    print(f"SHA-256: {digest}")
 
 
 if __name__ == "__main__":

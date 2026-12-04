@@ -41,6 +41,7 @@ from infrastructure.paths import resource_path
 from infrastructure.secure_storage import StorageLoadKind
 from infrastructure.service_catalog import service_metadata_by_key
 from infrastructure.ssh_sessions import SshSessionError
+from presentation.constants import APP_VERSION
 from presentation.qr_scan_flow import QrScanFlow
 from presentation.view_models import NavigationItem
 
@@ -468,6 +469,7 @@ class MuiBridge:
             ]
         return {
             "ready": self.app._vault_loaded,
+            "appVersion": APP_VERSION,
             "locked": self.app.locked,
             "busy": self.app._busy,
             "module": "servers",
@@ -685,6 +687,7 @@ class MuiBridge:
                 )
         return {
             "ready": self.app._vault_loaded,
+            "appVersion": APP_VERSION,
             "locked": locked,
             "busy": self.app._busy,
             "module": module,
@@ -1184,17 +1187,26 @@ class MuiBridge:
             return {"message": "已打开导入窗口"}
         if action == "export_encrypted":
             self._require_unlocked()
-            self.app.export_encrypted_backup()
+            self.app.export_encrypted_backup(self._selected_account_ids(payload))
             return {"message": "已打开导出窗口"}
         if action == "export_plain":
             self._require_unlocked()
-            self.app.export_plain_backup()
+            self.app.export_plain_backup(self._selected_account_ids(payload))
             return {"message": "已打开导出窗口"}
         if action == "export_google":
             self._require_unlocked()
-            self.app.export_google_authenticator_qr()
+            self.app.export_google_authenticator_qr(self._selected_account_ids(payload))
             return {"message": "正在生成二维码"}
         raise MuiBridgeError("不支持的界面操作")
+
+    @staticmethod
+    def _selected_account_ids(payload: dict[str, Any]) -> set[str] | None:
+        """Use the checked OTP rows when present; an empty list means export all."""
+
+        raw_ids = payload.get("ids")
+        if not isinstance(raw_ids, list):
+            return None
+        return {str(value) for value in raw_ids if str(value)} or None
 
     def close(self) -> None:
         if self._closed:

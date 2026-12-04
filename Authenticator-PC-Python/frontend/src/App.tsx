@@ -510,7 +510,7 @@ function FullApp() {
             <Box sx={{ minWidth: 150 }}><Typography variant="h6" sx={{ fontWeight: 800 }}>验证器桌面版</Typography><Typography variant="caption" color="text.secondary">{data.security}</Typography></Box>
             <Box sx={{ flex: 1 }} />
             <Tooltip title={module === "servers" ? "请使用服务器栏的新增按钮" : "新增"}><span><Button variant="contained" startIcon={<AddRounded />} onClick={createRecord} disabled={data.locked || data.busy || module === "servers"}>新增</Button></span></Tooltip>
-            <Tooltip title="导入备份或 otpauth URI"><IconButton onClick={() => void run("import")} disabled={data.locked || data.busy}><UploadRounded /></IconButton></Tooltip>
+            <Tooltip title="增量导入备份或 otpauth URI"><IconButton onClick={() => void run("import")} disabled={data.locked || data.busy}><UploadRounded /></IconButton></Tooltip>
             <Tooltip title="导出"><IconButton onClick={(event) => setExportAnchor(event.currentTarget)} disabled={data.locked || data.busy}><DownloadRounded /></IconButton></Tooltip>
             <Tooltip title={module === "servers" ? "服务器模块不提供轻量模式" : "轻量模式"}><span><IconButton aria-label="轻量模式" onClick={() => void switchToCompact()} disabled={!moduleReady || data.locked || data.busy || module === "servers"}><PhonelinkLockRounded /></IconButton></span></Tooltip>
             <Tooltip title="窗口置顶"><IconButton color={data.onTop ? "primary" : "default"} onClick={() => void run("toggle_topmost")}><PushPinRounded /></IconButton></Tooltip>
@@ -592,7 +592,7 @@ function FullApp() {
         </Box>}
 
         <Menu anchorEl={moreAnchor} open={Boolean(moreAnchor)} onClose={() => setMoreAnchor(null)}><MenuItem onClick={() => { setMoreAnchor(null); setDialog("settings"); }}><SettingsOutlined fontSize="small" /><Box sx={{ ml: 1 }}>设置</Box></MenuItem><MenuItem onClick={() => { setMoreAnchor(null); setDialog("help"); }}><HelpOutlineRounded fontSize="small" /><Box sx={{ ml: 1 }}>本机 API 说明</Box></MenuItem></Menu>
-        <Menu anchorEl={exportAnchor} open={Boolean(exportAnchor)} onClose={() => setExportAnchor(null)}><MenuItem onClick={() => { setExportAnchor(null); void run("export_encrypted"); }}>加密备份（推荐）</MenuItem><MenuItem onClick={() => { setExportAnchor(null); void run("export_plain"); }}>明文 JSON</MenuItem><MenuItem onClick={() => { setExportAnchor(null); void run("export_google"); }}>Google Authenticator 二维码</MenuItem></Menu>
+        <Menu anchorEl={exportAnchor} open={Boolean(exportAnchor)} onClose={() => setExportAnchor(null)}><MenuItem onClick={() => { setExportAnchor(null); void run("export_encrypted", isOtp && selected.length ? { ids: selected } : {}); }}>{isOtp && selected.length ? `加密导出所选 ${selected.length} 个账号` : "加密备份（推荐）"}</MenuItem><MenuItem onClick={() => { setExportAnchor(null); void run("export_plain", isOtp && selected.length ? { ids: selected } : {}); }}>{isOtp && selected.length ? `明文导出所选 ${selected.length} 个账号` : "明文 JSON"}</MenuItem><MenuItem onClick={() => { setExportAnchor(null); void run("export_google", isOtp && selected.length ? { ids: selected } : {}); }}>{isOtp && selected.length ? `为所选 ${selected.length} 个账号生成 Google 二维码` : "Google Authenticator 二维码"}</MenuItem></Menu>
 
         <RecordDialog open={dialog === "record"} module={module} form={recordForm} groups={data.groups} onClose={() => setDialog(null)} onChange={setRecordForm} onSave={() => void saveRecord()} onScan={() => void run("scan", {}, "请在屏幕上选择二维码区域").then(() => setDialog(null))} onGenerate={async () => { try { const result = await invoke<{ password: string }>("generate_password"); setRecordForm((current) => current ? { ...current, password: result.password } : current); } catch (caught) { setError(caught instanceof Error ? caught.message : "无法生成密码"); } }} />
         <GroupDialog open={dialog === "groups"} module={module} groups={data.groups} selected={selected} onClose={() => setDialog(null)} onRun={run} />
@@ -930,6 +930,7 @@ function SettingsDialog({ open, snapshot, onClose, onRun }: { open: boolean; sna
       <Divider />
       <Typography variant="body2">本机 API：{snapshot.apiEndpoint || "未启动"}</Typography>
       <Button size="small" startIcon={<ContentCopyRounded />} onClick={() => void onRun("copy_api_token", {}, "API 令牌已复制")}>复制 API 令牌</Button>
+      {snapshot.appVersion && <Typography variant="caption" color="text.secondary">应用版本 {snapshot.appVersion}</Typography>}
     </Stack></DialogContent>
     <DialogActions><Button onClick={onClose}>取消</Button><Button variant="contained" onClick={() => void onRun("save_settings", { autolockMinutes: minutes, otpCodesVisible, passwordsVisible }, "设置已保存").then((result) => { if (result) onClose(); })}>保存</Button></DialogActions>
   </Dialog>;

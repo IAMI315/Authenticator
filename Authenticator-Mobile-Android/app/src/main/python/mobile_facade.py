@@ -528,18 +528,47 @@ class MobileFacade:
         )
         return generate_password(options)
 
-    def export_backup(self, encrypted: bool) -> str:
+    def _selected_entries(self, raw_ids: str = "") -> list[OTPEntry] | None:
+        """Resolve checked account IDs; an empty selection keeps export-all behavior."""
+
+        self._require_unlocked()
+        if not raw_ids:
+            return None
+        values = json.loads(raw_ids)
+        if not isinstance(values, list):
+            raise ValueError("账号选择必须是列表")
+        wanted = {str(value) for value in values if str(value)}
+        if not wanted:
+            return None
+        entries = [entry for entry in self.vault.entries if entry.id in wanted]
+        if len(entries) != len(wanted):
+            raise ValueError("所选账号已不存在，请重新选择")
+        return entries
+
+    def export_backup(self, encrypted: bool, raw_account_ids: str = "") -> str:
         key = "backup"
+        selected = self._selected_entries(raw_account_ids)
         if encrypted:
-            self.backup.export_encrypted(key, self.vault)
+            self.backup.export_encrypted(
+                key,
+                self.vault,
+                None if selected is None else {entry.id for entry in selected},
+            )
         else:
-            self.backup.export_plain(key, self.vault)
+            self.backup.export_plain(
+                key,
+                self.vault,
+                None if selected is None else {entry.id for entry in selected},
+            )
         return self.backup_files.values[key]
 
-    def export_google_authenticator(self) -> str:
+    def export_google_authenticator(self, raw_account_ids: str = "") -> str:
         """Return Google-compatible migration QR payloads without writing plaintext files."""
 
-        exported = export_google_authenticator_migration(list(self.vault.entries))
+        selected = self._selected_entries(raw_account_ids)
+        exported = export_google_authenticator_migration(
+            list(self.vault.entries) if selected is None else selected,
+        )
         return _json(
             {
                 "uris": list(exported.uris),
@@ -562,7 +591,12 @@ class MobileFacade:
         else:
             bundle = parse_import_text(content)
         result = self.importer.import_bundle(bundle)
-        return _json({**result.__dict__, "warnings": bundle.warnings, "password_required": False})
+        return _json({
+            **result.__dict__,
+            "warnings": bundle.warnings,
+            "summary": result.summary(len(bundle.warnings)),
+            "password_required": False,
+        })
 
 
 def create_facade(data_directory: str, key_bridge: Any) -> MobileFacade:

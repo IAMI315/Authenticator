@@ -59,6 +59,8 @@ def main() -> int:
         f"{ROOT / 'assets'};assets",
         "--add-data",
         f"{FRONTEND / 'dist'};frontend/dist",
+        "--add-data",
+        f"{ROOT / 'pyproject.toml'};.",
         "--hidden-import",
         "cryptography.hazmat.bindings._rust",
         "--hidden-import",

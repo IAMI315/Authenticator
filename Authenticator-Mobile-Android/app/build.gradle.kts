@@ -37,13 +37,16 @@ android {
         applicationId = "com.authenticatordesktop.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        versionName = "1.4.25"
+        versionCode = 41
+        versionName = "1.4.28"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

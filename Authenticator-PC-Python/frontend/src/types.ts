@@ -51,6 +51,7 @@ export interface SortState {
 
 export interface Snapshot {
   ready: boolean;
+  appVersion?: string;
   locked: boolean;
   busy: boolean;
   module: ModuleName;

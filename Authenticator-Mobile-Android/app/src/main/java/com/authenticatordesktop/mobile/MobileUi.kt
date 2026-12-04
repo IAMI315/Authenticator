@@ -155,6 +155,7 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
     var showScanner by remember { mutableStateOf(false) }
     var showUriImport by remember { mutableStateOf(false) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
+    var importSummary by remember { mutableStateOf<String?>(null) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var accountUri by remember { mutableStateOf<String?>(null) }
     var revealedPassword by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -166,6 +167,8 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
     var deleteSelectedPasswords by remember { mutableStateOf(false) }
     var confirmPlainExport by remember { mutableStateOf(false) }
     var confirmGoogleExport by remember { mutableStateOf(false) }
+    var selectedExportDialog by remember { mutableStateOf(false) }
+    var exportAccountIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var googleExport by remember { mutableStateOf<JSONObject?>(null) }
 
     fun notify(message: String) { scope.launch { snackbar.showSnackbar(message) } }
@@ -207,8 +210,18 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
             when (event) {
                 is AppEvent.Error -> snackbar.showSnackbar(event.value)
                 is AppEvent.Message -> snackbar.showSnackbar(event.value)
+                is AppEvent.ImportSummary -> importSummary = event.value
             }
         }
+    }
+
+    importSummary?.let { summary ->
+        AlertDialog(
+            onDismissRequest = { importSummary = null },
+            title = { Text("导入结果") },
+            text = { Text(summary) },
+            confirmButton = { Button(onClick = { importSummary = null }) { Text("完成") } },
+        )
     }
 
     BackHandler(
@@ -290,6 +303,7 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
                             requestDelete = { deleteAccountId = it.id },
                             assignSelected = { assignSelectedAccounts = true },
                             deleteSelected = { deleteSelectedAccounts = true },
+                            exportSelected = { selectedExportDialog = true },
                         )
                         MobileModule.PASSWORDS -> PasswordScreen(
                             state,
@@ -322,9 +336,10 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
                             onGoogleExport = { confirmGoogleExport = true },
                             onExport = { encrypted ->
                                 if (!encrypted) {
+                                    exportAccountIds = emptySet()
                                     confirmPlainExport = true
                                 } else {
-                                    viewModel.exportBackup(true) { content ->
+                                    viewModel.exportBackup(true, emptySet()) { content ->
                                         pendingExport = content
                                         createDocument.launch("authenticator-backup.authbak")
                                     }
@@ -471,13 +486,34 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
             viewModel.deleteSelectedPasswords(); deleteSelectedPasswords = false
         }
     }
+    if (selectedExportDialog) SelectedAccountExportDialog(
+        count = state.selectedAccountIds.size,
+        onClose = { selectedExportDialog = false },
+        onEncrypted = {
+            selectedExportDialog = false
+            viewModel.exportBackup(true, state.selectedAccountIds) { content ->
+                pendingExport = content
+                createDocument.launch("authenticator-selected-accounts.authbak")
+            }
+        },
+        onPlain = {
+            selectedExportDialog = false
+            exportAccountIds = state.selectedAccountIds
+            confirmPlainExport = true
+        },
+        onGoogle = {
+            selectedExportDialog = false
+            viewModel.exportGoogleAuthenticator(state.selectedAccountIds) { googleExport = it }
+        },
+    )
     if (confirmPlainExport) {
         ConfirmDialog("导出明文 JSON？", "文件会直接包含验证码密钥和密码，请只保存到可信位置。", { confirmPlainExport = false }, confirmLabel = "继续导出") {
             confirmPlainExport = false
-            viewModel.exportBackup(false) { content ->
+            viewModel.exportBackup(false, exportAccountIds) { content ->
                 pendingExport = content
                 createDocument.launch("authenticator-backup.json")
             }
+            exportAccountIds = emptySet()
         }
     }
     if (confirmGoogleExport) {
@@ -610,6 +646,7 @@ private fun OtpScreen(
     requestDelete: (AccountRow) -> Unit,
     assignSelected: () -> Unit,
     deleteSelected: () -> Unit,
+    exportSelected: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Spacer(Modifier.height(4.dp))
@@ -639,12 +676,13 @@ private fun OtpScreen(
                 { viewModel.setSelectedAccountsPinned(false) },
                 assignSelected,
                 deleteSelected,
+                exportSelected,
             )
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("${state.snapshot.accounts.size} 个账号", style = MaterialTheme.typography.labelLarge, color = TextMuted)
             Spacer(Modifier.weight(1f))
-            Text("分组可在设置中管理", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            Text("长按账号可多选导出", style = MaterialTheme.typography.labelSmall, color = TextMuted)
         }
         if (state.snapshot.accounts.isEmpty()) EmptyState("暂无验证码", "点击右下角扫码或手动新增")
         else LazyColumn(contentPadding = PaddingValues(bottom = 104.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -890,9 +928,11 @@ private fun SelectionActionBar(
     unpin: () -> Unit,
     group: () -> Unit,
     delete: () -> Unit,
+    export: (() -> Unit)? = null,
 ) {
     LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         item { AssistChip(onClick = clear, label = { Text("已选 $count · 完成") }) }
+        if (export != null) item { AssistChip(onClick = export, leadingIcon = { Icon(Icons.Rounded.FileDownload, null, Modifier.size(16.dp)) }, label = { Text("导出") }) }
         item { AssistChip(onClick = favorite, leadingIcon = { Icon(Icons.Rounded.Star, null, Modifier.size(16.dp)) }, label = { Text("收藏") }) }
         item { AssistChip(onClick = unfavorite, label = { Text("取消收藏") }) }
         item { AssistChip(onClick = pin, leadingIcon = { Icon(Icons.Rounded.PushPin, null, Modifier.size(16.dp)) }, label = { Text("置顶") }) }
@@ -900,6 +940,29 @@ private fun SelectionActionBar(
         item { AssistChip(onClick = group, leadingIcon = { Icon(Icons.Rounded.Folder, null, Modifier.size(16.dp)) }, label = { Text("分组") }) }
         item { AssistChip(onClick = delete, leadingIcon = { Icon(Icons.Rounded.Delete, null, Modifier.size(16.dp)) }, label = { Text("删除") }) }
     }
+}
+
+@Composable
+private fun SelectedAccountExportDialog(
+    count: Int,
+    onClose: () -> Unit,
+    onEncrypted: () -> Unit,
+    onPlain: () -> Unit,
+    onGoogle: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("导出所选账号") },
+        text = { Text("已选择 $count 个账号，请选择导出格式。") },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = onEncrypted) { Text("加密备份（推荐）") }
+                TextButton(onClick = onPlain) { Text("明文 JSON") }
+                TextButton(onClick = onGoogle) { Text("Google Authenticator 二维码") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
 }
 
 @Composable
@@ -959,7 +1022,7 @@ private fun SettingsScreen(
             }
         } }
         item { SettingsSection("备份与迁移") {
-            SettingsAction(Icons.Rounded.FileUpload, "导入数据", "自动识别加密备份、JSON 和 URI", onImport)
+            SettingsAction(Icons.Rounded.FileUpload, "增量导入", "合并备份中的新增记录，保留本机已有数据", onImport)
             SettingsAction(Icons.Rounded.QrCodeScanner, "粘贴 otpauth URI", "直接导入单条验证码或 Google 迁移 URI", onImportUri)
             SettingsAction(Icons.Rounded.FileDownload, "加密备份", "推荐，跨设备时使用主密码恢复") { onExport(true) }
             SettingsAction(Icons.Rounded.FileDownload, "明文 JSON", "文件将直接包含密钥和密码") { onExport(false) }
@@ -977,7 +1040,7 @@ private fun SettingsScreen(
             GroupQuickManager(passwordGroups, "password-default", passwordGroupName, { passwordGroupName = it }, { viewModel.createPasswordGroup(passwordGroupName); passwordGroupName = "" }, viewModel::renamePasswordGroup, viewModel::deletePasswordGroup)
         } }
         item { SettingsSection("关于") {
-            Text("验证器 1.4.20", fontWeight = FontWeight.SemiBold)
+            Text("验证器 ${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.SemiBold)
             Text("离线生成验证码并管理本地密码。数据不会上传云端。", color = TextMuted, style = MaterialTheme.typography.bodySmall)
         } }
     }

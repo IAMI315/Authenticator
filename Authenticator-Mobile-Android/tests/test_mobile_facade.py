@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT.parent / "Authenticator-PC-Python"
 MOBILE_PYTHON = ROOT / "app" / "src" / "main" / "python"
@@ -114,6 +116,18 @@ def test_mobile_facade_encrypted_backup_requires_source_password_on_other_device
         "secret": "JBSWY3DPEHPK3PXP",
         "group_ids": ["default", source_group["id"]],
     }))
+    source_password_group = json.loads(source.create_password_group("来源密码分组"))
+    source.create_password(json.dumps({
+        "username": "source-only",
+        "password": "source-test-value",
+        "group_ids": [source_password_group["id"]],
+    }))
+    source.create_server(json.dumps({
+        "name": "Source",
+        "host": "source.example",
+        "username": "tester",
+        "password": "source-ssh-value",
+    }))
     encrypted = source.export_backup(True)
 
     class OtherBridge(FakeKeyBridge):
@@ -123,13 +137,36 @@ def test_mobile_facade_encrypted_backup_requires_source_password_on_other_device
     target = MobileFacade(str(tmp_path / "target"), OtherBridge())
     target.startup()
     target.initialize("target-password")
+    target.create_account(json.dumps({
+        "issuer": "GitHub",
+        "account": "alice@example.com",
+        "secret": "GEZDGNBVGY3TQOJQ",
+    }))
+    target.create_account(json.dumps({
+        "issuer": "GitHub",
+        "account": "local-only",
+        "secret": "JBSWY3DPEHPK3PXP",
+    }))
+    target.create_password(json.dumps({"username": "local-only", "password": "local-test-value"}))
     assert json.loads(target.import_backup(encrypted))["password_required"] is True
     result = json.loads(target.import_backup(encrypted, "master-password"))
-    assert result["accounts_added"] == 1
+    assert result["accounts_added"] == 0
+    assert result["account_conflicts_skipped"] == 1
     assert result["groups_added"] == 1
+    assert result["passwords_added"] == result["password_groups_added"] == result["servers_added"] == 1
+    assert "保留本机记录" in result["summary"]
     restored = json.loads(target.snapshot())
     assert any(group["id"] == source_group["id"] for group in restored["groups"])
-    assert source_group["id"] in restored["accounts"][0]["group_ids"]
+    assert {entry.account: entry.secret for entry in target.vault.entries} == {
+        "alice@example.com": "GEZDGNBVGY3TQOJQ",
+        "local-only": "JBSWY3DPEHPK3PXP",
+    }
+    assert {entry.username for entry in target.vault.password_entries} == {"source-only", "local-only"}
+    assert source_password_group["id"] in target.vault.password_entries[-1].group_ids
+    assert target.vault.server_profiles[0].password == "source-ssh-value"
+    repeated = json.loads(target.import_backup(encrypted, "master-password"))
+    assert repeated["passwords_added"] == repeated["servers_added"] == repeated["groups_added"] == 0
+    assert repeated["password_duplicates_skipped"] == repeated["server_duplicates_skipped"] == 1
 
 
 def test_mobile_facade_exposes_and_filters_virtual_provider_categories(tmp_path):
@@ -200,6 +237,51 @@ def test_mobile_facade_exports_google_authenticator_qr_batches(tmp_path):
     assert exported["accounts_exported"] == 12
     assert len(exported["uris"]) == 2
     assert sum(len(batch.entries) for batch in decoded) == 12
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_mobile_facade_exports_only_selected_accounts(tmp_path, encrypted):
+    facade = MobileFacade(str(tmp_path), FakeKeyBridge())
+    facade.startup()
+    facade.initialize("master-password")
+    first = json.loads(facade.create_account(json.dumps({
+        "issuer": "Example",
+        "account": "first@example.com",
+        "secret": "JBSWY3DPEHPK3PXP",
+    })))
+    second = json.loads(facade.create_account(json.dumps({
+        "issuer": "Example",
+        "account": "second@example.com",
+        "secret": "JBSWY3DPEHPK3PXP",
+    })))
+
+    selected_ids = json.dumps([second["id"]])
+    facade.create_password(json.dumps({"username": "private", "password": "private"}))
+    facade.create_server(json.dumps({"name": "Private", "host": "example.com", "username": "root", "password": "private"}))
+    backup = json.loads(facade.export_backup(encrypted, selected_ids))
+    if encrypted:
+        backup = facade.backup.codec.decrypt(backup)
+    assert [entry["id"] for entry in backup["entries"]] == [second["id"]]
+    assert backup["password_entries"] == []
+    assert backup["password_groups"] == []
+    assert backup["server_profiles"] == []
+    exported = json.loads(facade.export_google_authenticator(selected_ids))
+    decoded = parse_google_authenticator_migration(exported["uris"][0])
+    assert [entry.account for entry in decoded.entries] == ["second@example.com"]
+    assert first["id"] != second["id"]
+
+
+def test_mobile_export_rejects_missing_accounts_and_locked_vault(tmp_path):
+    facade = MobileFacade(str(tmp_path), FakeKeyBridge())
+    facade.startup()
+    facade.initialize("master-password")
+    with pytest.raises(ValueError, match="已不存在"):
+        facade.export_backup(False, json.dumps(["missing"]))
+    facade.lock()
+    with pytest.raises(ValueError, match="解锁"):
+        facade.export_backup(True)
+    with pytest.raises(ValueError, match="解锁"):
+        facade.export_google_authenticator()
 
 
 def test_mobile_facade_applies_independent_account_and_password_sorting(tmp_path):

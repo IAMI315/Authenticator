@@ -7,7 +7,7 @@ from tkinter import messagebox
 
 from infrastructure.errors import VaultError
 from infrastructure.secure_storage import MIN_MASTER_PASSWORD_LENGTH, StorageLoadKind
-from presentation.constants import APP_NAME
+from presentation.constants import APP_NAME, APP_VERSION
 from presentation.dialogs import MasterPasswordChangeDialog, PasswordDialog, SettingsDialog
 from presentation.mixins.base import WindowMixin
 
@@ -118,7 +118,7 @@ class VaultControlsMixin(WindowMixin):
 
         messagebox.showinfo(
             APP_NAME,
-            "验证器桌面版\n\n"
+            f"{APP_NAME} {APP_VERSION}\n\n"
             "用于管理 TOTP、HOTP、Steam Guard 和 Battle.net 动态验证码的本地 Python 桌面程序。\n\n"
             f"保险库位置：\n{self.data_directory}\n\n"
             "本地安全数据始终使用 AES-256-GCM 加密；主密码恢复密钥使用 "

@@ -1,9 +1,14 @@
 """验证混合账号/分组导入的映射、ID 冲突、去重和整体回滚。"""
 
+import json
+
 import pytest
 
+from application.import_export import parse_import_text
 from application.import_service import ImportService
 from domain.entities import AccountGroup, OTPEntry, default_account_group
+from domain.passwords import PasswordEntry, PasswordGroup, default_password_group
+from domain.servers import ServerProfile
 from infrastructure.vault_store import Vault
 
 SECRET = "JBSWY3DPEHPK3PXP"
@@ -47,7 +52,7 @@ def test_import_service_maps_groups_skips_duplicates_and_resolves_id_conflicts(t
 
 
 def test_import_service_restores_accounts_and_groups_when_save_fails(tmp_path):
-    """导入保存失败时账号和分组都必须回到导入前快照。"""
+    """导入保存失败时所有集合都必须回到导入前快照。"""
 
     vault = Vault(tmp_path / "vault.json")
     original = make_entry("existing", "existing@example.com")
@@ -63,7 +68,25 @@ def test_import_service_restores_accounts_and_groups_when_save_fails(tmp_path):
         service.import_items(
             [make_entry("new", "new@example.com", ["work"])],
             [AccountGroup("work", "工作")],
+            [PasswordEntry("new", "alice", "test-password", group_ids=["work"])],
+            [PasswordGroup("work", "工作密码")],
+            [ServerProfile("new", "Example", "example.com", username="test")],
         )
 
     assert [entry.id for entry in vault.entries] == ["existing"]
     assert vault.groups == [default_account_group()]
+    assert not vault.password_entries
+    assert vault.password_groups == [default_password_group()]
+    assert not vault.server_profiles
+
+
+def test_import_accepts_backup_with_only_groups(tmp_path):
+    vault = Vault(tmp_path / "vault.json")
+    service = ImportService(vault, lambda: None, lambda: "2025-01-01T00:00:00Z")
+    bundle = parse_import_text(json.dumps({
+        "groups": [{"id": "otp-work", "name": "工作验证码"}],
+        "password_groups": [{"id": "password-work", "name": "工作密码"}],
+    }))
+    result = service.import_bundle(bundle)
+    assert result.groups_added == result.password_groups_added == 1
+    assert not service.import_bundle(bundle).changed

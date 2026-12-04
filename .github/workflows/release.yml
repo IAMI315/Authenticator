@@ -106,21 +106,14 @@ jobs:
         run: .\gradlew.bat --no-daemon testDebugUnitTest lintDebug assembleDebug
 
       - name: Prepare Android package and checksum
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force release | Out-Null
-          $source = 'app/build/outputs/apk/debug/app-debug.apk'
-          $target = 'release/AuthenticatorMobile-1.4.25-arm64-v8a-debug.apk'
-          Copy-Item -LiteralPath $source -Destination $target -Force
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash
-          "$hash  AuthenticatorMobile-1.4.25-arm64-v8a-debug.apk" | Out-File -Encoding ascii release/SHA256SUMS-Android.txt
+        run: python -c "from build_apk import publish_apk; publish_apk()"
 
       - name: Upload Android package
         uses: actions/upload-artifact@v4
         with:
           name: authenticator-android
           path: |
-            Authenticator-Mobile-Android/release/AuthenticatorMobile-1.4.25-arm64-v8a-debug.apk
+            Authenticator-Mobile-Android/release/AuthenticatorMobile-*-arm64-v8a-debug.apk
             Authenticator-Mobile-Android/release/SHA256SUMS-Android.txt
           if-no-files-found: error
 
@@ -161,7 +154,7 @@ jobs:
           make_latest: true
           files: |
             release/AuthenticatorDesktop.exe
-            release/AuthenticatorMobile-1.4.25-arm64-v8a-debug.apk
+            release/AuthenticatorMobile-*-arm64-v8a-debug.apk
             release/SHA256SUMS-PC.txt
             release/SHA256SUMS-Android.txt
             release/SHA256SUMS.txt

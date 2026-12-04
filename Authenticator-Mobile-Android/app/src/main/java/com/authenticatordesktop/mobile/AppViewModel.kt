@@ -46,6 +46,7 @@ data class AppState(
 sealed interface AppEvent {
     data class Message(val value: String) : AppEvent
     data class Error(val value: String) : AppEvent
+    data class ImportSummary(val value: String) : AppEvent
 }
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -498,14 +499,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportBackup(encrypted: Boolean, callback: (String) -> Unit) = viewModelScope.launch {
-        try { callback(invokeGateway { gateway.exportBackup(encrypted) }) }
+    fun exportBackup(encrypted: Boolean, accountIds: Set<String> = emptySet(), callback: (String) -> Unit) = viewModelScope.launch {
+        try {
+            val ids = JSONArray(accountIds.toList()).toString()
+            callback(invokeGateway { gateway.exportBackup(encrypted, if (accountIds.isEmpty()) "" else ids) })
+        }
         catch (error: Exception) { _events.emit(AppEvent.Error(error.cause?.message ?: "导出失败")) }
     }
 
-    fun exportGoogleAuthenticator(callback: (JSONObject) -> Unit) = viewModelScope.launch {
+    fun exportGoogleAuthenticator(accountIds: Set<String> = emptySet(), callback: (JSONObject) -> Unit) = viewModelScope.launch {
         try {
-            callback(JSONObject(invokeGateway { gateway.exportGoogleAuthenticator() }))
+            val ids = JSONArray(accountIds.toList()).toString()
+            callback(JSONObject(invokeGateway { gateway.exportGoogleAuthenticator(if (accountIds.isEmpty()) "" else ids) }))
         } catch (error: Exception) {
             _events.emit(
                 AppEvent.Error(error.cause?.message ?: error.message ?: "无法生成 Google 导入二维码"),
@@ -519,8 +524,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (result.optBoolean("password_required")) callback(true)
             else {
                 refresh()
-                _events.emit(AppEvent.Message("导入完成"))
                 callback(false)
+                _events.emit(AppEvent.ImportSummary(result.getString("summary")))
             }
         } catch (error: Exception) {
             _events.emit(AppEvent.Error(error.cause?.message ?: error.message ?: "导入失败"))

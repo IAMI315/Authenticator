@@ -5,15 +5,21 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+from application.backup_service import BackupService
 from application.import_export import parse_qr_content
+from application.import_service import ImportService
 from domain.entities import OTPEntry
 from domain.passwords import PasswordEntry, PasswordGeneratorOptions, generate_password
 from infrastructure.api_router import ApiRoute, ApiRouter
+from infrastructure.backup_codec import BackupCodec
+from infrastructure.backup_files import JsonBackupFileStore
+from infrastructure.device_key import WindowsDpapiKeyProtector
 from infrastructure.qr_scanner import QrScanner
 from infrastructure.secure_storage import StorageLoadKind
 from infrastructure.settings_store import SettingsStore
 from infrastructure.vault_repository import JsonVaultRepository
 from infrastructure.vault_store import Vault
+from presentation.constants import APP_VERSION
 
 
 def run_self_test() -> None:
@@ -68,6 +74,22 @@ def run_self_test() -> None:
         repository.unlock(loaded, "test-password")
         assert loaded.entries[0].secret == imported.secret
 
+        backup = BackupService(BackupCodec(WindowsDpapiKeyProtector()), JsonBackupFileStore(), repository.store, lambda: "2026-11-15T00:00:00Z")
+        loaded.entries.append(OTPEntry(id="unselected", issuer="Other", account="excluded", secret=shared_secret))
+        for encrypted in (False, True):
+            backup_path = str(root / ("selected.authbak" if encrypted else "selected.json"))
+            export = backup.export_encrypted if encrypted else backup.export_plain
+            export(backup_path, loaded, {imported.id})
+            bundle = backup.load(backup_path)
+            assert [entry.id for entry in bundle.otp_entries] == [imported.id]
+            assert not bundle.password_entries and not bundle.server_profiles
+            target = Vault(root / "target.json")
+            target.entries.append(OTPEntry("local-only", "Other", "local-only", shared_secret))
+            importer = ImportService(target, lambda: None, lambda: "2026-12-04T00:00:00Z")
+            assert importer.import_bundle(bundle).accounts_added == 1
+            assert [entry.account for entry in target.entries] == ["local-only", "alice"]
+            assert importer.import_bundle(bundle).duplicates_skipped == 1
+
         settings = SettingsStore(root / "settings.json")
         settings.load()
         assert len(settings.api_token) >= 32
@@ -77,4 +99,4 @@ def run_self_test() -> None:
     assert ApiRouter().match("GET", "/v1/accounts/account-1/secret") == ApiRoute(
         "get_secret", {"id": "account-1"}
     )
-    print("Authenticator Desktop self-test passed.")
+    print(f"Authenticator Desktop {APP_VERSION} self-test passed.")

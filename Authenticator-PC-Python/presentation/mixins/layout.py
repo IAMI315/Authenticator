@@ -43,14 +43,14 @@ class LayoutMixin(WindowMixin):
         menu_options = self._menu_options()
         self.more_menu = tk.Menu(self, **menu_options)
         self.more_menu.add_command(label="导入备份...", command=self.import_file)
-        self.more_menu.add_command(label="导出加密备份...", command=self.export_encrypted_backup)
-        self.more_menu.add_command(label="导出明文 JSON...", command=self.export_plain_backup)
+        self.more_menu.add_command(label="导出加密备份...", command=lambda: self.export_encrypted_backup(self._selected_account_ids_for_export()))
+        self.more_menu.add_command(label="导出明文 JSON...", command=lambda: self.export_plain_backup(self._selected_account_ids_for_export()))
         self.more_menu.add_separator()
         self.more_menu.add_command(label="粘贴 otpauth URI...", command=self.import_text)
-        self.more_menu.add_command(label="导出 otpauth URI...", command=self.export_uris)
+        self.more_menu.add_command(label="导出 otpauth URI...", command=lambda: self.export_uris(self._selected_account_ids_for_export()))
         self.more_menu.add_command(
             label="导出到 Google Authenticator...",
-            command=self.export_google_authenticator_qr,
+            command=lambda: self.export_google_authenticator_qr(self._selected_account_ids_for_export()),
         )
         self.more_menu.add_separator()
         self.more_menu.add_command(label="修改主密码...", command=self.set_password)
@@ -71,12 +71,12 @@ class LayoutMixin(WindowMixin):
         self.otp_action_menu.add_command(label="删除", command=self.delete_selected)
 
         self.export_menu = tk.Menu(self, **menu_options)
-        self.export_menu.add_command(label="加密备份（推荐）", command=self.export_encrypted_backup)
-        self.export_menu.add_command(label="明文 JSON...", command=self.export_plain_backup)
+        self.export_menu.add_command(label="加密备份（推荐）", command=lambda: self.export_encrypted_backup(self._selected_account_ids_for_export()))
+        self.export_menu.add_command(label="明文 JSON...", command=lambda: self.export_plain_backup(self._selected_account_ids_for_export()))
         self.export_menu.add_separator()
         self.export_menu.add_command(
             label="Google Authenticator 二维码...",
-            command=self.export_google_authenticator_qr,
+            command=lambda: self.export_google_authenticator_qr(self._selected_account_ids_for_export()),
         )
 
     @staticmethod
