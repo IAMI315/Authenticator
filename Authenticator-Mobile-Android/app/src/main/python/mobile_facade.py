@@ -9,7 +9,7 @@ from typing import Any
 
 from application.account_service import AccountService
 from application.backup_service import BackupService
-from application.group_service import GroupService
+from application.group_service import GroupService, updated_memberships
 from application.import_export import (
     BackupPasswordRequiredError,
     parse_import_text,
@@ -239,6 +239,7 @@ class MobileFacade:
             "secret_encoding": entry.secret_encoding,
             "favorite": entry.favorite,
             "pinned": entry.pinned,
+            "notes": entry.notes,
             "created_at": entry.created_at,
             "group_ids": list(entry.group_ids),
             "code": code,
@@ -254,6 +255,7 @@ class MobileFacade:
             "name": entry.name,
             "title": entry.title,
             "username": entry.username,
+            "notes": entry.notes,
             "url": entry.url,
             "favorite": entry.favorite,
             "pinned": entry.pinned,
@@ -465,6 +467,9 @@ class MobileFacade:
     def assign_account_groups(self, raw_ids: str, raw_groups: str) -> str:
         ids = json.loads(raw_ids)
         groups = json.loads(raw_groups)
+        if isinstance(groups, dict):
+            rows = ((entry.id, entry.group_ids) for entry in self.vault.entries)
+            return _json({"changed": self.groups.assign_many(updated_memberships(rows, ids, groups))})
         return _json({"changed": self.groups.assign(ids, groups)})
 
     def create_password(self, raw: str) -> str:
@@ -514,7 +519,11 @@ class MobileFacade:
         return _json(self.password_groups.delete(group_id).to_dict())
 
     def assign_password_groups(self, raw_ids: str, raw_groups: str) -> str:
-        return _json({"changed": self.password_groups.assign(json.loads(raw_ids), json.loads(raw_groups))})
+        ids, groups = json.loads(raw_ids), json.loads(raw_groups)
+        if isinstance(groups, dict):
+            rows = ((entry.id, entry.group_ids) for entry in self.vault.password_entries)
+            return _json({"changed": self.password_groups.assign_many(updated_memberships(rows, ids, groups))})
+        return _json({"changed": self.password_groups.assign(ids, groups)})
 
     def generate_password(self, raw: str) -> str:
         data = _payload(raw)

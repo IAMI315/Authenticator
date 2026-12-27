@@ -28,6 +28,7 @@ from domain.validators import (
 DEFAULT_GROUP_ID = "default"
 DEFAULT_GROUP_NAME = "默认分组"
 MAX_GROUP_NAME_LENGTH = 60
+MAX_NOTES_LENGTH = 1000
 # ``otp_type`` 的内部值到中文界面名称的稳定映射，同时限定可接受的类型集合。
 TYPE_LABELS: dict[str, str] = {
     "totp": "基于时间 (TOTP)",
@@ -114,6 +115,7 @@ class OTPEntry:
     created_at: str | None = None
     group_ids: list[str] = field(default_factory=lambda: [DEFAULT_GROUP_ID])
     favorite: bool = False
+    notes: str = ""
 
     @property
     def title(self) -> str:
@@ -149,6 +151,7 @@ class OTPEntry:
             raise ValueError("验证码位数必须介于 4 到 10 位之间")
         self.algorithm = normalise_algorithm(self.algorithm)
         self.group_ids = normalise_group_ids(self.group_ids)
+        self.notes = str(self.notes or "").strip()[:MAX_NOTES_LENGTH]
         self.secret_bytes()
 
     def secret_bytes(self) -> bytes:
@@ -189,6 +192,7 @@ class OTPEntry:
             "secret_encoding": self.secret_encoding, "favorite": self.favorite,
             "pinned": self.pinned,
             "created_at": self.created_at, "group_ids": self.group_ids,
+            "notes": self.notes,
         }
 
     @classmethod
@@ -216,6 +220,7 @@ class OTPEntry:
             created_at=normalise_created_at(raw_entry.get("created_at", raw_entry.get("createdAt"))),
             group_ids=normalise_group_ids(raw_entry.get("group_ids", raw_entry.get("groups"))),
             favorite=bool(raw_entry.get("favorite", False)),
+            notes=str(raw_entry.get("notes") or ""),
         )
         if entry.otp_type == "battle" and "digits" not in raw_entry:
             entry.digits = 8

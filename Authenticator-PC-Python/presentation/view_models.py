@@ -120,6 +120,69 @@ class GroupChoice:
     group_id: str | None
 
 
+def _navigation_items(
+    entries: list[OTPEntry] | list[PasswordEntry], groups: list[AccountGroup] | list[PasswordGroup],
+    default_id: str, all_label: str, other_label: str, provider_limit: int,
+) -> list[NavigationItem]:
+    items = [
+        NavigationItem("all", all_label, len(entries), "folder", "main", AllScope(all_label)),
+        NavigationItem(
+            "favorites", "收藏夹", sum(entry.favorite for entry in entries), "star", "main", FavoriteScope()
+        ),
+    ]
+    for group in groups:
+        if group.id == default_id:
+            continue
+        items.append(
+            NavigationItem(
+                f"group:{group.id}",
+                group.name,
+                sum(group.id in entry.group_ids for entry in entries),
+                "folder",
+                "groups",
+                GroupScope(group.id, group.name),
+            )
+        )
+    counts: Counter[str] = Counter()
+    labels: dict[str, str] = {}
+    for entry in entries:
+        title = entry.name if isinstance(entry, PasswordEntry) else entry.title
+        key = _provider_key(title)
+        if key:
+            counts[key] += 1
+            labels.setdefault(key, title)
+    top_keys = tuple(
+        key for key, _count in sorted(counts.items(), key=lambda item: (-item[1], labels[item[0]].casefold()))[:provider_limit]
+    )
+    for key in top_keys:
+        service = service_metadata_for(labels[key])
+        items.append(
+            NavigationItem(
+                f"provider:{key}",
+                labels[key],
+                counts[key],
+                service.local_icon_name if service else key,
+                "providers",
+                ProviderScope(key, labels[key]),
+                service.key if service else None,
+                service.official_url if service else None,
+            )
+        )
+    other_count = len(entries) - sum(counts[key] for key in top_keys)
+    if other_count:
+        items.append(
+            NavigationItem(
+                "providers:other",
+                other_label,
+                other_count,
+                "grid",
+                "providers",
+                OtherProvidersScope(top_keys, other_label),
+            )
+        )
+    return items
+
+
 class MainViewModel:
     """将保险库读取状态转换为完整界面需要的分组、列表和提示文本。"""
 
@@ -191,61 +254,9 @@ class MainViewModel:
 
     def navigation_items(self, provider_limit: int = 6) -> list[NavigationItem]:
         entries = self.vault.entries
-        items = [
-            NavigationItem("all", self.all_accounts_label, len(entries), "folder", "main", AllScope(self.all_accounts_label)),
-            NavigationItem(
-                "favorites", "收藏夹", sum(entry.favorite for entry in entries), "star", "main", FavoriteScope()
-            ),
-        ]
-        for group in self.vault.groups:
-            if group.id == DEFAULT_GROUP_ID:
-                continue
-            items.append(
-                NavigationItem(
-                    f"group:{group.id}",
-                    group.name,
-                    sum(group.id in entry.group_ids for entry in entries),
-                    "folder",
-                    "groups",
-                    GroupScope(group.id, group.name),
-                )
-            )
-        counts = Counter(_provider_key(entry.title) for entry in entries if _provider_key(entry.title))
-        labels: dict[str, str] = {}
-        for entry in entries:
-            key = _provider_key(entry.title)
-            if key and key not in labels:
-                labels[key] = entry.title
-        top_keys = tuple(
-            key for key, _count in sorted(counts.items(), key=lambda item: (-item[1], labels[item[0]].casefold()))[:provider_limit]
+        return _navigation_items(
+            entries, self.vault.groups, DEFAULT_GROUP_ID, self.all_accounts_label, "其他服务商", provider_limit
         )
-        for key in top_keys:
-            service = service_metadata_for(labels[key])
-            items.append(
-                NavigationItem(
-                    f"provider:{key}",
-                    labels[key],
-                    counts[key],
-                    service.local_icon_name if service else key,
-                    "providers",
-                    ProviderScope(key, labels[key]),
-                    service.key if service else None,
-                    service.official_url if service else None,
-                )
-            )
-        other_count = sum(1 for entry in entries if _provider_key(entry.title) not in top_keys)
-        if other_count:
-            items.append(
-                NavigationItem(
-                    "providers:other",
-                    "其他服务商",
-                    other_count,
-                    "grid",
-                    "providers",
-                    OtherProvidersScope(top_keys, "其他服务商"),
-                )
-            )
-        return items
 
     def visible_entries(self, sort_spec: OtpSortSpec | None = None) -> list[OTPEntry]:
         """先按活动分组筛选，再委托搜索服务进行全文匹配和排序。"""
@@ -493,61 +504,9 @@ class PasswordViewModel:
 
     def navigation_items(self, provider_limit: int = 6) -> list[NavigationItem]:
         entries = self.vault.password_entries
-        items = [
-            NavigationItem("all", "全部密码", len(entries), "folder", "main", AllScope("全部密码")),
-            NavigationItem(
-                "favorites", "收藏夹", sum(entry.favorite for entry in entries), "star", "main", FavoriteScope()
-            ),
-        ]
-        for group in self.vault.password_groups:
-            if group.id == PASSWORD_DEFAULT_GROUP_ID:
-                continue
-            items.append(
-                NavigationItem(
-                    f"group:{group.id}",
-                    group.name,
-                    sum(group.id in entry.group_ids for entry in entries),
-                    "folder",
-                    "groups",
-                    GroupScope(group.id, group.name),
-                )
-            )
-        counts = Counter(_provider_key(entry.name) for entry in entries if _provider_key(entry.name))
-        labels: dict[str, str] = {}
-        for entry in entries:
-            key = _provider_key(entry.name)
-            if key and key not in labels:
-                labels[key] = entry.name
-        top_keys = tuple(
-            key for key, _count in sorted(counts.items(), key=lambda item: (-item[1], labels[item[0]].casefold()))[:provider_limit]
+        return _navigation_items(
+            entries, self.vault.password_groups, PASSWORD_DEFAULT_GROUP_ID, "全部密码", "其他服务", provider_limit
         )
-        for key in top_keys:
-            service = service_metadata_for(labels[key])
-            items.append(
-                NavigationItem(
-                    f"provider:{key}",
-                    labels[key],
-                    counts[key],
-                    service.local_icon_name if service else key,
-                    "providers",
-                    ProviderScope(key, labels[key]),
-                    service.key if service else None,
-                    service.official_url if service else None,
-                )
-            )
-        other_count = sum(1 for entry in entries if _provider_key(entry.name) not in top_keys)
-        if other_count:
-            items.append(
-                NavigationItem(
-                    "providers:other",
-                    "其他服务",
-                    other_count,
-                    "grid",
-                    "providers",
-                    OtherProvidersScope(top_keys, "其他服务"),
-                )
-            )
-        return items
 
     def visible_entries(self) -> list[PasswordEntry]:
         if self.locked:

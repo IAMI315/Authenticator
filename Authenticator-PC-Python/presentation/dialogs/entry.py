@@ -259,6 +259,7 @@ class EntryDialog(tk.Toplevel):
                 created_at=self.original.created_at if self.original else utc_now_iso(),
                 group_ids=list(self.original.group_ids) if self.original else [DEFAULT_GROUP_ID],
                 favorite=self.favorite_var.get(),
+                notes=self.original.notes if self.original else "",
             )
             # Steam 最终固定为 5 字符；Battle.net 新建账号默认 8 位数字。
             if otp_type == "steam":

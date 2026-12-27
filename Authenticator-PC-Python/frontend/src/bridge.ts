@@ -5,21 +5,7 @@ const token = window.location.hash.startsWith("#") ? window.location.hash.slice(
 export class BridgeError extends Error {}
 
 export async function invoke<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
-  const response = await fetch("/api", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Authenticator-MUI": token,
-    },
-    body: JSON.stringify({ action, payload }),
-    cache: "no-store",
-    credentials: "omit",
-  });
-  const body = (await response.json()) as { ok: boolean; result?: T; error?: string };
-  if (!response.ok || !body.ok) {
-    throw new BridgeError(body.error || "本地界面服务不可用");
-  }
-  return body.result as T;
+  return request<T>(action, payload, "本地界面服务不可用");
 }
 
 /**
@@ -32,6 +18,10 @@ export async function terminalInvoke<T>(
   payload: Record<string, unknown> = {},
   signal?: AbortSignal,
 ): Promise<T> {
+  return request<T>(action, payload, "本地终端服务不可用", signal);
+}
+
+async function request<T>(action: string, payload: Record<string, unknown>, fallback: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch("/api", {
     method: "POST",
     headers: {
@@ -45,7 +35,7 @@ export async function terminalInvoke<T>(
   });
   const body = (await response.json()) as { ok: boolean; result?: T; error?: string };
   if (!response.ok || !body.ok) {
-    throw new BridgeError(body.error || "本地终端服务不可用");
+    throw new BridgeError(body.error || fallback);
   }
   return body.result as T;
 }

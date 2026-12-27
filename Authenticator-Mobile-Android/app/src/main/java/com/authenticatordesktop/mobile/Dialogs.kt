@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +61,7 @@ fun AccountEditorDialog(
     var counter by remember(initial) { mutableStateOf((initial?.optInt("counter", 0) ?: 0).toString()) }
     var period by remember(initial) { mutableStateOf((initial?.optInt("period", 30) ?: 30).toString()) }
     var digits by remember(initial) { mutableStateOf((initial?.optInt("digits", 6) ?: 6).toString()) }
+    var accountNotes by remember(initial) { mutableStateOf(initial?.optString("notes") ?: "") }
     var favorite by remember(initial) { mutableStateOf(initial?.optBoolean("favorite") ?: false) }
     var pinned by remember(initial) { mutableStateOf(initial?.optBoolean("pinned") ?: false) }
     var typeExpanded by remember { mutableStateOf(false) }
@@ -76,6 +79,7 @@ fun AccountEditorDialog(
             ) {
                 item { OutlinedTextField(issuer, { issuer = it }, label = { Text("服务商") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
                 item { OutlinedTextField(account, { account = it }, label = { Text("账号") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
+                item { OutlinedTextField(accountNotes, { accountNotes = it.take(1000) }, label = { Text("备注（选填）") }, minLines = 2, modifier = Modifier.fillMaxWidth()) }
                 item { OutlinedTextField(secret, { secret = it }, label = { Text("密钥 *") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
                 item {
                     ExposedDropdownMenuBox(expanded = typeExpanded, onExpandedChange = { typeExpanded = !typeExpanded }) {
@@ -100,18 +104,7 @@ fun AccountEditorDialog(
                 item { GeneratorToggle("收藏", favorite) { favorite = it } }
                 item { GeneratorToggle("置顶", pinned) { pinned = it } }
                 item { Text("分组", style = MaterialTheme.typography.labelLarge) }
-                items(groups) { group ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = group.id == "default" || group.id in selectedGroups,
-                            enabled = group.id != "default",
-                            onCheckedChange = { checked ->
-                                selectedGroups = if (checked) selectedGroups + group.id else selectedGroups - group.id
-                            },
-                        )
-                        Text(group.name)
-                    }
-                }
+                groupChoices(groups, "default", selectedGroups) { selectedGroups = it }
             }
         },
         confirmButton = {
@@ -122,7 +115,7 @@ fun AccountEditorDialog(
                     put("otp_type", otpType); put("secret_encoding", initial?.optString("secret_encoding", "base32") ?: "base32")
                     put("counter", counter.toLongOrNull() ?: 0L); put("period", period.toIntOrNull() ?: 30)
                     put("digits", digits.toIntOrNull() ?: 6); put("algorithm", initial?.optString("algorithm", "SHA1") ?: "SHA1")
-                    put("favorite", favorite); put("pinned", pinned)
+                    put("favorite", favorite); put("pinned", pinned); put("notes", accountNotes)
                     put("group_ids", JSONArray((selectedGroups + "default").toList()))
                 }
                 onSave(result)
@@ -218,16 +211,7 @@ fun PasswordEditorDialog(
                     }
                 }
                 item { Text("分组", style = MaterialTheme.typography.labelLarge) }
-                items(groups) { group ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = group.id == "password-default" || group.id in selectedGroups,
-                            enabled = group.id != "password-default",
-                            onCheckedChange = { checked -> selectedGroups = if (checked) selectedGroups + group.id else selectedGroups - group.id },
-                        )
-                        Text(group.name)
-                    }
-                }
+                groupChoices(groups, "password-default", selectedGroups) { selectedGroups = it }
             }
         },
         confirmButton = {
@@ -437,29 +421,56 @@ fun UriImportDialog(onClose: () -> Unit, onImport: (String) -> Unit) {
 fun GroupAssignmentDialog(
     title: String,
     groups: List<GroupRow>,
-    selected: List<String>,
+    memberships: List<List<String>>,
     defaultId: String,
     onClose: () -> Unit,
-    onSave: (List<String>) -> Unit,
+    onSave: (Map<String, Boolean>) -> Unit,
 ) {
-    var values by remember { mutableStateOf(selected.toSet() + defaultId) }
+    var changes by remember { mutableStateOf(emptyMap<String, Boolean>()) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(title) },
         text = {
             LazyColumn {
                 items(groups) { group ->
+                    val count = memberships.count { group.id in it }
+                    val state = when {
+                        group.id == defaultId -> ToggleableState.On
+                        group.id in changes -> ToggleableState(changes.getValue(group.id))
+                        count == 0 -> ToggleableState.Off
+                        count == memberships.size -> ToggleableState.On
+                        else -> ToggleableState.Indeterminate
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = group.id == defaultId || group.id in values,
+                        TriStateCheckbox(
+                            state = state,
                             enabled = group.id != defaultId,
-                            onCheckedChange = { checked -> values = if (checked) values + group.id else values - group.id },
+                            onClick = {
+                                changes = if (state == ToggleableState.Off && count in 1 until memberships.size) {
+                                    changes - group.id
+                                } else changes + (group.id to (state != ToggleableState.On))
+                            },
                         )
                         Text(group.name)
                     }
                 }
             }
         },
-        confirmButton = { DialogActions(onClose) { onSave(values.toList()) } },
+        confirmButton = { DialogActions(onClose) { onSave(changes) } },
     )
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.groupChoices(
+    groups: List<GroupRow>, defaultId: String, selected: Set<String>, update: (Set<String>) -> Unit,
+) {
+    items(groups) { group ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(
+                checked = group.id == defaultId || group.id in selected,
+                enabled = group.id != defaultId,
+                onCheckedChange = { update(if (it) selected + group.id else selected - group.id) },
+            )
+            Text(group.name)
+        }
+    }
 }

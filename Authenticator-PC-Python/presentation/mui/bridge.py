@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from application.group_service import updated_memberships
 from application.password_commands import CreatePasswordCommand, UpdatePasswordCommand
 from application.server_commands import CreateServerCommand, UpdateServerCommand
 from application.sorting import (
@@ -673,16 +674,17 @@ class MuiBridge:
                         "id": entry.id, "title": entry.title, "account": entry.account, "code": code,
                         "remaining": entry.remaining_seconds(now), "period": entry.period, "type": entry.type_label,
                         "createdAt": format_created_at(entry.created_at), "favorite": entry.favorite,
-                        "pinned": entry.pinned, "invalid": invalid,
+                        "pinned": entry.pinned, "invalid": invalid, "notes": entry.notes,
+                        "groupIds": list(entry.group_ids),
                     }
                 )
         else:
             for entry in entries:
                 rows.append(
                     {
-                        "id": entry.id, "title": entry.title, "username": entry.username,
+                        "id": entry.id, "title": entry.title, "username": entry.username, "notes": entry.notes,
                         "password": "••••••••••••", "url": entry.url, "createdAt": format_created_at(entry.created_at),
-                        "favorite": entry.favorite, "pinned": entry.pinned,
+                        "favorite": entry.favorite, "pinned": entry.pinned, "groupIds": list(entry.group_ids),
                     }
                 )
         return {
@@ -698,6 +700,8 @@ class MuiBridge:
             "onTop": self.app.window_on_top,
             "compactAvailable": True,
             "navigation": self._nav_items(navigation),
+            "hiddenColumns": self.app.settings.values.get(f"{module}_hidden_columns", []),
+            "columnWidths": self.app.settings.values.get(f"{module}_column_widths", {}),
             "groups": self._groups(module),
             "stats": self._stats(module, model),
             "rows": rows,
@@ -807,7 +811,7 @@ class MuiBridge:
                         "id": entry.id, "title": entry.title, "account": entry.account, "code": code,
                         "remaining": entry.remaining_seconds(now), "period": entry.period, "type": entry.type_label,
                         "createdAt": format_created_at(entry.created_at), "favorite": entry.favorite,
-                        "pinned": entry.pinned, "invalid": invalid, "highlighted": entry.id in highlighted_ids,
+                        "pinned": entry.pinned, "invalid": invalid, "notes": entry.notes, "highlighted": entry.id in highlighted_ids,
                     }
                 )
         elif not self.app.locked:
@@ -890,7 +894,7 @@ class MuiBridge:
             return {
                 "id": entry.id, "issuer": entry.issuer, "account": entry.account, "secret": entry.secret,
                 "otpType": entry.otp_type, "counter": str(entry.counter), "period": str(entry.period),
-                "digits": str(entry.digits), "algorithm": entry.algorithm, "name": "", "username": "", "password": "", "url": "", "notes": "",
+                "digits": str(entry.digits), "algorithm": entry.algorithm, "name": "", "username": "", "password": "", "url": "", "notes": entry.notes,
                 "favorite": entry.favorite, "pinned": entry.pinned, "groupIds": list(entry.group_ids),
             }
         entry = self._find_password(payload.get("id"))
@@ -934,6 +938,7 @@ class MuiBridge:
                 group_ids=list(group_ids),
                 favorite=record.get("favorite") is True,
                 pinned=record.get("pinned") is True,
+                notes=str(record.get("notes") or ""),
             )
             if current is None:
                 self.app.account_service.create(entry, active_group_id=self.app.main_view_model.active_group_id)
@@ -976,6 +981,12 @@ class MuiBridge:
             service.create(str(payload.get("name", "")))
         elif action == "delete_group":
             service.delete(str(payload.get("id", "")))
+        elif isinstance(payload.get("changes"), dict):
+            if module == "otp":
+                memberships = [(item.id, item.group_ids) for item in self.app.vault.entries]
+            else:
+                memberships = [(item.id, item.group_ids) for item in self.app.vault.password_entries]
+            service.assign_many(updated_memberships(memberships, self._ids(payload), payload["changes"]))
         else:
             service.assign(self._ids(payload), [str(value) for value in payload.get("groupIds", [])])
         self.app.refresh_tree()
@@ -984,12 +995,18 @@ class MuiBridge:
     def _copy(
         self,
         payload: dict[str, Any],
-        kind: Literal["account", "code", "username", "password"],
+        kind: Literal["account", "code", "notes", "username", "password"],
     ) -> dict[str, str]:
         self._require_unlocked()
-        if kind in {"account", "code"}:
-            entry = self._find_otp(payload.get("id"))
-            if kind == "account":
+        if kind in {"account", "code", "notes"}:
+            lookup = self._find_password if kind == "notes" and payload.get("module") == "passwords" else self._find_otp
+            entry = lookup(payload.get("id"))
+            if kind == "notes":
+                value = entry.notes
+                if not value.strip():
+                    raise MuiBridgeError("该账号没有备注")
+                message = "备注已复制"
+            elif kind == "account":
                 value, title = entry.account, entry.title
                 message = f"已复制 {title} 的账号。"
             else:
@@ -1087,9 +1104,10 @@ class MuiBridge:
             deleted = self.app.account_service.delete(ids) if module == "otp" else self.app.password_service.delete(ids)
             self.app.refresh_tree()
             return {"message": f"已删除 {deleted} 条记录。"}
-        if action in {"copy_account", "copy_code", "copy_username", "copy_password"}:
-            copy_kinds: dict[str, Literal["account", "code", "username", "password"]] = {
+        if action in {"copy_account", "copy_code", "copy_notes", "copy_username", "copy_password"}:
+            copy_kinds: dict[str, Literal["account", "code", "notes", "username", "password"]] = {
                 "copy_account": "account",
+                "copy_notes": "notes",
                 "copy_code": "code",
                 "copy_username": "username",
                 "copy_password": "password",
@@ -1107,6 +1125,19 @@ class MuiBridge:
                 raise MuiBridgeError("该密码记录没有网址")
             webbrowser.open(entry.url)
             return {"message": "已在默认浏览器打开网站"}
+        if action == "set_columns":
+            module = self._require_module(payload)
+            if module not in ("otp", "passwords"):
+                raise MuiBridgeError("不支持的列表")
+            settings = self.app.settings
+            previous = settings.values.copy()
+            settings.set_columns(module, payload.get("hidden"), payload.get("widths"))
+            try:
+                self.app.settings_repository.save(settings)
+            except Exception:
+                settings.values = previous
+                raise
+            return {}
         if action == "set_show_pinned":
             module = self._require_module(payload)
             value = payload.get("value") is not False

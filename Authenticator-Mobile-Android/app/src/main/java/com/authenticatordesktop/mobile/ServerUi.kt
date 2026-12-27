@@ -237,31 +237,7 @@ private fun ServerAccordion(
         border = BorderStroke(1.dp, if (expanded) AccentBlue.copy(alpha = 0.35f) else GlassBorder),
     ) {
         Column {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Computer, null, tint = AccentBlue, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "${profile.username}@${profile.host}:${profile.port}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Button(
-                    onClick = onConnect,
-                    enabled = profile.credentialsConfigured && !connecting,
-                    modifier = Modifier.heightIn(min = 40.dp),
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(2.dp))
-                    Text(if (connecting) "连接中" else "连接")
-                }
+            ServerHeader(profile, connecting, onConnect) {
                 IconButton(onClick = onToggleExpanded) {
                     Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, if (expanded) "收起详情" else "展开详情")
                 }
@@ -370,31 +346,7 @@ private fun ServerTerminalWorkspace(
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
             border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.35f)),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Computer, null, tint = AccentBlue, modifier = Modifier.size(21.dp))
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "${profile.username}@${profile.host}:${profile.port}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Button(
-                    onClick = onConnect,
-                    enabled = profile.credentialsConfigured && !connecting,
-                    modifier = Modifier.heightIn(min = 40.dp),
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(2.dp))
-                    Text(if (connecting) "连接中" else "连接")
-                }
+            ServerHeader(profile, connecting, onConnect) {
                 IconButton(onClick = onCollapse) {
                     Icon(Icons.Rounded.ExpandLess, "返回服务器列表")
                 }
@@ -643,4 +595,35 @@ private fun terminalStatusLabel(status: String): String = when (status) {
     "host_key_changed" -> "主机指纹已变化"
     "closed" -> "终端已关闭"
     else -> "连接失败"
+}
+
+@Composable
+private fun ServerHeader(profile: ServerRow, connecting: Boolean, onConnect: () -> Unit, trailing: @Composable () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Computer, null, tint = AccentBlue, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${profile.username}@${profile.host}:${profile.port}",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Button(
+            onClick = onConnect,
+            enabled = profile.credentialsConfigured && !connecting,
+            modifier = Modifier.heightIn(min = 40.dp),
+        ) {
+            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(2.dp))
+            Text(if (connecting) "连接中" else "连接")
+        }
+        trailing()
+    }
 }

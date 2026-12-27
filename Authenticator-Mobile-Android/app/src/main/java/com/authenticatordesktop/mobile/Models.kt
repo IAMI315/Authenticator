@@ -37,17 +37,17 @@ enum class PasswordSortField(val value: String, val label: String) {
     }
 }
 
+private fun MobileSortDirection.directionLabel(created: Boolean): String = when (this) {
+    MobileSortDirection.ASCENDING -> if (created) "最早优先" else "升序"
+    MobileSortDirection.DESCENDING -> if (created) "最新优先" else "降序"
+}
+
 data class AccountSortPreference(
     val sortField: AccountSortField = AccountSortField.CREATED,
     val direction: MobileSortDirection = MobileSortDirection.DESCENDING,
 ) {
     val summary: String
-        get() = "${sortField.label} · ${directionLabel(sortField == AccountSortField.CREATED)}"
-
-    private fun directionLabel(created: Boolean): String = when (direction) {
-        MobileSortDirection.ASCENDING -> if (created) "最早优先" else "升序"
-        MobileSortDirection.DESCENDING -> if (created) "最新优先" else "降序"
-    }
+        get() = "${sortField.label} · ${direction.directionLabel(sortField == AccountSortField.CREATED)}"
 }
 
 data class PasswordSortPreference(
@@ -55,16 +55,18 @@ data class PasswordSortPreference(
     val direction: MobileSortDirection = MobileSortDirection.DESCENDING,
 ) {
     val summary: String
-        get() = "${sortField.label} · ${directionLabel(sortField == PasswordSortField.CREATED)}"
+        get() = "${sortField.label} · ${direction.directionLabel(sortField == PasswordSortField.CREATED)}"
+}
 
-    private fun directionLabel(created: Boolean): String = when (direction) {
-        MobileSortDirection.ASCENDING -> if (created) "最早优先" else "升序"
-        MobileSortDirection.DESCENDING -> if (created) "最新优先" else "降序"
-    }
+sealed interface ListRecord {
+    val id: String
+    val favorite: Boolean
+    val pinned: Boolean
+    val notes: String
 }
 
 data class AccountRow(
-    val id: String,
+    override val id: String,
     val issuer: String,
     val account: String,
     val code: String,
@@ -72,24 +74,27 @@ data class AccountRow(
     val typeLabel: String,
     val remaining: Int?,
     val period: Int,
-    val favorite: Boolean,
-    val pinned: Boolean,
+    override val favorite: Boolean,
+    override val pinned: Boolean,
     val createdAt: String?,
     val groupIds: List<String>,
     val raw: JSONObject,
-)
+) : ListRecord {
+    override val notes get() = raw.optString("notes")
+}
 
 data class PasswordRow(
-    val id: String,
+    override val id: String,
     val title: String,
     val name: String,
     val username: String,
     val url: String,
-    val favorite: Boolean,
-    val pinned: Boolean,
+    override val favorite: Boolean,
+    override val pinned: Boolean,
     val createdAt: String?,
     val groupIds: List<String>,
-)
+    override val notes: String = "",
+) : ListRecord
 
 /** Metadata-only server profile used by the Compose UI.
  * Credentials and private keys are intentionally excluded from snapshots.
@@ -178,6 +183,7 @@ fun parseSnapshot(raw: String): VaultSnapshot {
                         title = item.optString("title"),
                         name = item.optString("name"),
                         username = item.optString("username"),
+                        notes = item.optString("notes"),
                         url = item.optString("url"),
                         favorite = item.optBoolean("favorite"),
                         pinned = item.optBoolean("pinned"),

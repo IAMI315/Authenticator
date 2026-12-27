@@ -65,7 +65,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -121,6 +120,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -156,7 +158,7 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
     var showUriImport by remember { mutableStateOf(false) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var importSummary by remember { mutableStateOf<String?>(null) }
-    var pendingExport by remember { mutableStateOf<String?>(null) }
+    var pendingExport by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var accountUri by remember { mutableStateOf<String?>(null) }
     var revealedPassword by remember { mutableStateOf<Pair<String, String>?>(null) }
     var deleteAccountId by remember { mutableStateOf<String?>(null) }
@@ -180,16 +182,41 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
 
     val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        val content = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-        if (content == null) notify("无法读取所选文件")
-        else viewModel.importBackup(content, "") { required -> if (required) pendingImport = content }
+        scope.launch {
+            try {
+                val content = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }
+                if (content.isNullOrBlank()) notify("文件为空或无法读取")
+                else viewModel.importBackup(content, "") { required -> if (required) pendingImport = content }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                notify("读取备份失败，请检查文件和访问权限")
+            }
+        }
     }
     val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val content = pendingExport
+        val pending = pendingExport
         pendingExport = null
-        if (uri != null && content != null) {
-            context.contentResolver.openOutputStream(uri, "w")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) }
-            notify("备份已导出")
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (pending == null) {
+            notify("导出已中断，请重新选择备份")
+            return@rememberLauncherForActivityResult
+        }
+        val (content, count) = pending
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openOutputStream(uri, "w") ?: error("无法写入文件")
+                    stream.bufferedWriter(Charsets.UTF_8).use { it.write(content) }
+                }
+                notify(if (count > 0) "已导出 $count 个验证码账号" else "完整备份已导出")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                notify("备份写入失败，请检查存储空间和文件权限后重试")
+            }
         }
     }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -258,7 +285,20 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
                     )
                 },
                 bottomBar = {
-                    NavigationBar(containerColor = GlassSurface, modifier = Modifier.navigationBarsPadding()) {
+                    val accounts = state.selectedAccountIds.isNotEmpty()
+                    if (accounts || state.selectedPasswordIds.isNotEmpty()) {
+                        SelectionActionBar(
+                            count = if (accounts) state.selectedAccountIds.size else state.selectedPasswordIds.size,
+                            total = if (accounts) state.snapshot.accounts.size else state.snapshot.passwords.size,
+                            clear = viewModel::clearSelections,
+                            selectAll = { if (accounts) viewModel.selectAllAccounts() else viewModel.selectAllPasswords() },
+                            favorite = { if (accounts) viewModel.setSelectedAccountsFavorite(it) else viewModel.setSelectedPasswordsFavorite(it) },
+                            pin = { if (accounts) viewModel.setSelectedAccountsPinned(it) else viewModel.setSelectedPasswordsPinned(it) },
+                            group = { if (accounts) assignSelectedAccounts = true else assignSelectedPasswords = true },
+                            delete = { if (accounts) deleteSelectedAccounts = true else deleteSelectedPasswords = true },
+                            export = if (accounts) ({ selectedExportDialog = true }) else null,
+                        )
+                    } else NavigationBar(containerColor = GlassSurface, modifier = Modifier.navigationBarsPadding()) {
                         MobileModule.entries.forEach { item ->
                             NavigationBarItem(
                                 selected = module == item,
@@ -301,9 +341,6 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
                             showUri = { row -> viewModel.exportAccountUri(row.id) { accountUri = it } },
                             assign = { assignmentAccount = it },
                             requestDelete = { deleteAccountId = it.id },
-                            assignSelected = { assignSelectedAccounts = true },
-                            deleteSelected = { deleteSelectedAccounts = true },
-                            exportSelected = { selectedExportDialog = true },
                         )
                         MobileModule.PASSWORDS -> PasswordScreen(
                             state,
@@ -313,8 +350,6 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
                             assign = { assignmentPassword = it },
                             reveal = { row -> viewModel.getPassword(row.id) { revealedPassword = row.title to it.optString("password") } },
                             requestDelete = { deletePasswordId = it.id },
-                            assignSelected = { assignSelectedPasswords = true },
-                            deleteSelected = { deleteSelectedPasswords = true },
                         )
                         MobileModule.SERVERS -> ServerScreen(
                             state = state,
@@ -340,7 +375,7 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
                                     confirmPlainExport = true
                                 } else {
                                     viewModel.exportBackup(true, emptySet()) { content ->
-                                        pendingExport = content
+                                        pendingExport = content to 0
                                         createDocument.launch("authenticator-backup.authbak")
                                     }
                                 }
@@ -419,26 +454,26 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
         },
     )
     assignmentAccount?.let { item ->
-        GroupAssignmentDialog("调整账号分组", state.snapshot.groups, item.groupIds, "default", { assignmentAccount = null }) {
+        GroupAssignmentDialog("调整账号分组", state.snapshot.groups, listOf(item.groupIds), "default", { assignmentAccount = null }) {
             viewModel.assignAccountGroups(item.id, it); assignmentAccount = null
         }
     }
     assignmentPassword?.let { item ->
-        GroupAssignmentDialog("调整密码分组", state.snapshot.passwordGroups, item.groupIds, "password-default", { assignmentPassword = null }) {
+        GroupAssignmentDialog("调整密码分组", state.snapshot.passwordGroups, listOf(item.groupIds), "password-default", { assignmentPassword = null }) {
             viewModel.assignPasswordGroups(item.id, it); assignmentPassword = null
         }
     }
     if (assignSelectedAccounts) {
         val selected = state.snapshot.accounts.filter { it.id in state.selectedAccountIds }
-        val common = selected.map { it.groupIds.toSet() }.reduceOrNull(Set<String>::intersect).orEmpty().toList()
-        GroupAssignmentDialog("批量调整账号分组", state.snapshot.groups, common, "default", { assignSelectedAccounts = false }) {
+        val memberships = selected.map { it.groupIds }
+        GroupAssignmentDialog("批量调整账号分组", state.snapshot.groups, memberships, "default", { assignSelectedAccounts = false }) {
             viewModel.assignSelectedAccountGroups(it); assignSelectedAccounts = false
         }
     }
     if (assignSelectedPasswords) {
         val selected = state.snapshot.passwords.filter { it.id in state.selectedPasswordIds }
-        val common = selected.map { it.groupIds.toSet() }.reduceOrNull(Set<String>::intersect).orEmpty().toList()
-        GroupAssignmentDialog("批量调整密码分组", state.snapshot.passwordGroups, common, "password-default", { assignSelectedPasswords = false }) {
+        val memberships = selected.map { it.groupIds }
+        GroupAssignmentDialog("批量调整密码分组", state.snapshot.passwordGroups, memberships, "password-default", { assignSelectedPasswords = false }) {
             viewModel.assignSelectedPasswordGroups(it); assignSelectedPasswords = false
         }
     }
@@ -486,13 +521,14 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
             viewModel.deleteSelectedPasswords(); deleteSelectedPasswords = false
         }
     }
-    if (selectedExportDialog) SelectedAccountExportDialog(
+    if (selectedExportDialog && state.selectedAccountIds.isNotEmpty()) SelectedAccountExportDialog(
         count = state.selectedAccountIds.size,
         onClose = { selectedExportDialog = false },
         onEncrypted = {
             selectedExportDialog = false
-            viewModel.exportBackup(true, state.selectedAccountIds) { content ->
-                pendingExport = content
+            val ids = state.selectedAccountIds
+            viewModel.exportBackup(true, ids) { content ->
+                pendingExport = content to ids.size
                 createDocument.launch("authenticator-selected-accounts.authbak")
             }
         },
@@ -509,8 +545,9 @@ fun AuthenticatorMobileApp(viewModel: AppViewModel) {
     if (confirmPlainExport) {
         ConfirmDialog("导出明文 JSON？", "文件会直接包含验证码密钥和密码，请只保存到可信位置。", { confirmPlainExport = false }, confirmLabel = "继续导出") {
             confirmPlainExport = false
-            viewModel.exportBackup(false, exportAccountIds) { content ->
-                pendingExport = content
+            val ids = exportAccountIds
+            viewModel.exportBackup(false, ids) { content ->
+                pendingExport = content to ids.size
                 createDocument.launch("authenticator-backup.json")
             }
             exportAccountIds = emptySet()
@@ -644,12 +681,14 @@ private fun OtpScreen(
     showUri: (AccountRow) -> Unit,
     assign: (AccountRow) -> Unit,
     requestDelete: (AccountRow) -> Unit,
-    assignSelected: () -> Unit,
-    deleteSelected: () -> Unit,
-    exportSelected: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Spacer(Modifier.height(4.dp))
+    RecordList(
+        records = state.snapshot.accounts, selected = state.selectedAccountIds,
+        toggle = viewModel::toggleAccountSelection, copy = copy, edit = edit, assign = assign, delete = requestDelete,
+        favorite = { viewModel.setAccountFavorite(it.id, !it.favorite) }, pin = { viewModel.toggleAccountPinned(it.id) },
+        countLabel = "个账号", hint = "长按账号可多选导出", empty = "暂无验证码", help = "点击右下角扫码或手动新增",
+        showUri = showUri, next = { viewModel.incrementHotp(it.id) },
+    ) {
         SearchField(state.accountQuery, "搜索服务商或账号", viewModel::setAccountQuery)
         FilterRow(
             state.snapshot.groups,
@@ -666,126 +705,6 @@ private fun OtpScreen(
             viewModel::setOtherAccountProvidersOnly,
             state.snapshot.otherProviderCount,
         )
-        if (state.selectedAccountIds.isNotEmpty()) {
-            SelectionActionBar(
-                state.selectedAccountIds.size,
-                viewModel::clearSelections,
-                { viewModel.setSelectedAccountsFavorite(true) },
-                { viewModel.setSelectedAccountsFavorite(false) },
-                { viewModel.setSelectedAccountsPinned(true) },
-                { viewModel.setSelectedAccountsPinned(false) },
-                assignSelected,
-                deleteSelected,
-                exportSelected,
-            )
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("${state.snapshot.accounts.size} 个账号", style = MaterialTheme.typography.labelLarge, color = TextMuted)
-            Spacer(Modifier.weight(1f))
-            Text("长按账号可多选导出", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-        }
-        if (state.snapshot.accounts.isEmpty()) EmptyState("暂无验证码", "点击右下角扫码或手动新增")
-        else LazyColumn(contentPadding = PaddingValues(bottom = 104.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(state.snapshot.accounts, key = { it.id }) { item ->
-                OtpCard(
-                    item,
-                    copy,
-                    { edit(item) },
-                    { showUri(item) },
-                    { assign(item) },
-                    { viewModel.setAccountFavorite(item.id, !item.favorite) },
-                    { viewModel.toggleAccountPinned(item.id) },
-                    { requestDelete(item) },
-                    { viewModel.incrementHotp(item.id) },
-                    item.id in state.selectedAccountIds,
-                    state.selectedAccountIds.isNotEmpty(),
-                    { viewModel.toggleAccountSelection(item.id) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OtpCard(
-    item: AccountRow,
-    copy: (String, String) -> Unit,
-    edit: () -> Unit,
-    showUri: () -> Unit,
-    assign: () -> Unit,
-    favorite: () -> Unit,
-    pin: () -> Unit,
-    delete: () -> Unit,
-    next: () -> Unit,
-    selected: Boolean,
-    selectionMode: Boolean,
-    toggleSelection: () -> Unit,
-) {
-    var menu by remember { mutableStateOf(false) }
-    Card(
-        modifier = Modifier.fillMaxWidth().combinedClickable(
-            onClick = { if (selectionMode) toggleSelection() },
-            onLongClick = toggleSelection,
-        ), shape = RoundedCornerShape(8.dp),
-        colors = CardDefaults.cardColors(containerColor = GlassSurface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
-    ) {
-        Row(Modifier.padding(start = 14.dp, top = 13.dp, bottom = 13.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (selectionMode) Checkbox(selected, { toggleSelection() })
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                Text((item.issuer.ifBlank { "?" }).take(1).uppercase(), modifier = Modifier.padding(11.dp), color = AccentBlue, fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(item.issuer.ifBlank { "未命名服务" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Text(
-                    item.account.ifBlank { "未填写账号" },
-                    modifier = Modifier.clickable(enabled = item.account.isNotBlank()) { copy("账号", item.account) },
-                    color = TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    item.code.chunked(3).joinToString(" "),
-                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { copy("验证码", item.code) }.padding(vertical = 3.dp),
-                    color = AccentBlue, fontSize = 25.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
-                )
-            }
-            if (!selectionMode) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                IconButton(onClick = favorite, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Star, if (item.favorite) "取消收藏" else "收藏", tint = if (item.favorite) WarmOrange else TextMuted, modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = pin, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.PushPin, if (item.pinned) "取消置顶" else "置顶", tint = if (item.pinned) AccentBlue else TextMuted, modifier = Modifier.size(18.dp))
-                }
-            }
-            if (item.remaining != null) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(42.dp)) {
-                    CircularProgressIndicator(
-                        progress = { item.remaining.toFloat() / item.period.coerceAtLeast(1) },
-                        modifier = Modifier.size(38.dp), strokeWidth = 3.dp, strokeCap = StrokeCap.Round,
-                        color = if (item.remaining <= 10) WarmOrange else AccentBlue, trackColor = GlassBorder,
-                    )
-                    Text(item.remaining.toString(), style = MaterialTheme.typography.labelSmall)
-                }
-            }
-            if (!selectionMode) Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "账号操作") }
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem({ Text("复制账号") }, { menu = false; copy("账号", item.account) }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) })
-                    DropdownMenuItem({ Text("编辑") }, { menu = false; edit() }, leadingIcon = { Icon(Icons.Rounded.Edit, null) })
-                    DropdownMenuItem({ Text("查看 URI") }, { menu = false; showUri() }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) })
-                    DropdownMenuItem({ Text("分组") }, { menu = false; assign() }, leadingIcon = { Icon(Icons.Rounded.Folder, null) })
-                    DropdownMenuItem({ Text(if (item.favorite) "取消收藏" else "收藏") }, { menu = false; favorite() }, leadingIcon = { Icon(Icons.Rounded.Star, null) })
-                    DropdownMenuItem({ Text(if (item.pinned) "取消置顶" else "置顶") }, { menu = false; pin() }, leadingIcon = { Icon(Icons.Rounded.PushPin, null) })
-                    if (item.otpType == "hotp") DropdownMenuItem({ Text("下一个 HOTP") }, { menu = false; next() })
-                    DropdownMenuItem({ Text("删除", color = MaterialTheme.colorScheme.error) }, { menu = false; delete() }, leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) })
-                }
-            }
-        }
     }
 }
 
@@ -798,11 +717,14 @@ private fun PasswordScreen(
     assign: (PasswordRow) -> Unit,
     reveal: (PasswordRow) -> Unit,
     requestDelete: (PasswordRow) -> Unit,
-    assignSelected: () -> Unit,
-    deleteSelected: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Spacer(Modifier.height(4.dp))
+    RecordList(
+        records = state.snapshot.passwords, selected = state.selectedPasswordIds,
+        toggle = viewModel::togglePasswordSelection, copy = copy, edit = edit, assign = assign, delete = requestDelete,
+        favorite = { viewModel.setPasswordFavorite(it, !it.favorite) }, pin = { viewModel.togglePasswordPinned(it) },
+        countLabel = "条密码记录", hint = "长按密码可多选", empty = "密码本为空", help = "点击右下角添加第一条密码",
+        reveal = reveal, copyPassword = { row -> viewModel.getPassword(row.id) { copy("密码", it.optString("password")) } },
+    ) {
         SearchField(state.passwordQuery, "搜索名称、用户名或网址", viewModel::setPasswordQuery)
         FilterRow(
             state.snapshot.passwordGroups,
@@ -813,35 +735,34 @@ private fun PasswordScreen(
             viewModel::setPasswordFavoriteOnly,
             viewModel::setPasswordShowPinned,
         )
-        if (state.selectedPasswordIds.isNotEmpty()) {
-            SelectionActionBar(
-                state.selectedPasswordIds.size,
-                viewModel::clearSelections,
-                { viewModel.setSelectedPasswordsFavorite(true) },
-                { viewModel.setSelectedPasswordsFavorite(false) },
-                { viewModel.setSelectedPasswordsPinned(true) },
-                { viewModel.setSelectedPasswordsPinned(false) },
-                assignSelected,
-                deleteSelected,
-            )
+    }
+}
+
+@Composable
+private fun <T : ListRecord> RecordList(
+    records: List<T>, selected: Set<String>, toggle: (String) -> Unit,
+    countLabel: String, hint: String, empty: String, help: String,
+    copy: (String, String) -> Unit, edit: (T) -> Unit, assign: (T) -> Unit,
+    favorite: (T) -> Unit, pin: (T) -> Unit, delete: (T) -> Unit,
+    showUri: ((AccountRow) -> Unit)? = null, next: ((AccountRow) -> Unit)? = null,
+    reveal: ((PasswordRow) -> Unit)? = null, copyPassword: ((PasswordRow) -> Unit)? = null,
+    filters: @Composable () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Spacer(Modifier.height(4.dp))
+        filters()
+        if (selected.isEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("${records.size} $countLabel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
+            Spacer(Modifier.weight(1f))
+            Text(hint, style = MaterialTheme.typography.labelSmall, color = TextMuted)
         }
-        Text("${state.snapshot.passwords.size} 条密码记录", style = MaterialTheme.typography.labelLarge, color = TextMuted)
-        if (state.snapshot.passwords.isEmpty()) EmptyState("密码本为空", "点击右下角添加第一条密码")
-        else LazyColumn(contentPadding = PaddingValues(bottom = 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(state.snapshot.passwords, key = { it.id }) { item ->
-                PasswordCard(
-                    item,
-                    copy,
-                    { viewModel.getPassword(item.id) { copy("密码", it.optString("password")) } },
-                    { reveal(item) },
-                    { edit(item) },
-                    { assign(item) },
-                    { viewModel.setPasswordFavorite(item, !item.favorite) },
-                    { viewModel.togglePasswordPinned(item) },
-                    { requestDelete(item) },
-                    item.id in state.selectedPasswordIds,
-                    state.selectedPasswordIds.isNotEmpty(),
-                    { viewModel.togglePasswordSelection(item.id) },
+        if (records.isEmpty()) EmptyState(empty, help)
+        else LazyColumn(contentPadding = PaddingValues(bottom = 104.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(records, key = { it.id }) { item ->
+                RecordCard(
+                    item, selected.contains(item.id), selected.isNotEmpty(), { toggle(item.id) }, copy,
+                    { edit(item) }, { assign(item) }, { favorite(item) }, { pin(item) }, { delete(item) },
+                    showUri, next, reveal, copyPassword,
                 )
             }
         }
@@ -849,45 +770,72 @@ private fun PasswordScreen(
 }
 
 @Composable
-private fun PasswordCard(
-    item: PasswordRow,
-    copy: (String, String) -> Unit,
-    copyPassword: () -> Unit,
-    reveal: () -> Unit,
-    edit: () -> Unit,
-    assign: () -> Unit,
-    favorite: () -> Unit,
-    pin: () -> Unit,
-    delete: () -> Unit,
-    selected: Boolean,
-    selectionMode: Boolean,
-    toggleSelection: () -> Unit,
+private fun RecordCard(
+    item: ListRecord, selected: Boolean, selectionMode: Boolean, toggleSelection: () -> Unit,
+    copy: (String, String) -> Unit, edit: () -> Unit, assign: () -> Unit,
+    favorite: () -> Unit, pin: () -> Unit, delete: () -> Unit,
+    showUri: ((AccountRow) -> Unit)?, next: ((AccountRow) -> Unit)?,
+    reveal: ((PasswordRow) -> Unit)?, copyPassword: ((PasswordRow) -> Unit)?,
 ) {
-    var menu by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val label = if (item is AccountRow) "账号" else "用户名"
+    val login = when (item) {
+        is AccountRow -> item.account
+        is PasswordRow -> item.username
+    }
+    val title = when (item) {
+        is AccountRow -> item.issuer.ifBlank { "未命名服务" }
+        is PasswordRow -> item.title
+    }
+    var menu by remember { mutableStateOf(false) }
     Card(
         modifier = Modifier.fillMaxWidth().combinedClickable(
             onClick = { if (selectionMode) toggleSelection() },
             onLongClick = toggleSelection,
         ), shape = RoundedCornerShape(8.dp),
-        colors = CardDefaults.cardColors(containerColor = GlassSurface), border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
+        colors = CardDefaults.cardColors(containerColor = GlassSurface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
     ) {
-        Row(Modifier.padding(start = 14.dp, top = 14.dp, bottom = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (selectionMode) Checkbox(selected, { toggleSelection() })
-            Surface(shape = CircleShape, color = Color(0xFFEDE8FF)) { Icon(Icons.Rounded.Password, null, tint = SoftPurple, modifier = Modifier.padding(11.dp).size(22.dp)) }
+        Row(Modifier.padding(start = 14.dp, top = 13.dp, bottom = 13.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (selectionMode) Checkbox(selected, onCheckedChange = null, modifier = Modifier.padding(end = 10.dp))
+            if (item is PasswordRow) Surface(shape = CircleShape, color = Color(0xFFEDE8FF)) {
+                Icon(Icons.Rounded.Password, null, tint = SoftPurple, modifier = Modifier.padding(11.dp).size(22.dp))
+            } else Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                Text(title.take(1).uppercase(), modifier = Modifier.padding(11.dp), color = AccentBlue, fontWeight = FontWeight.Bold)
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(item.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Text(
-                    item.username,
-                    modifier = Modifier.clickable { copy("用户名", item.username) },
+                    login.ifBlank { "未填写$label" },
+                    modifier = if (selectionMode) Modifier else Modifier.clickable(enabled = login.isNotBlank()) { copy(label, login) },
                     color = TextMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
                 )
-                Text("••••••••••••", modifier = Modifier.clickable { copyPassword() }, color = SoftPurple, letterSpacing = 1.sp)
+                item.notes.takeIf { it.isNotBlank() }?.let { note ->
+                    Text(
+                        "备注：" + note,
+                        modifier = if (selectionMode) Modifier else Modifier.clickable(onClickLabel = "复制备注") {
+                            copy("备注", note)
+                        },
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (item is PasswordRow) Text(
+                    "••••••••••••", color = SoftPurple, letterSpacing = 1.sp, maxLines = 1,
+                    modifier = if (selectionMode) Modifier else Modifier.clickable { copyPassword?.invoke(item) },
+                ) else if (item is AccountRow) Text(
+                    item.code.chunked(3).joinToString(" "),
+                    modifier = (if (selectionMode) Modifier else Modifier.clickable { copy("验证码", item.code) }).padding(vertical = 3.dp),
+                    color = AccentBlue, fontSize = 25.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                )
             }
             if (!selectionMode) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 IconButton(onClick = favorite, modifier = Modifier.size(32.dp)) {
@@ -897,20 +845,37 @@ private fun PasswordCard(
                     Icon(Icons.Rounded.PushPin, if (item.pinned) "取消置顶" else "置顶", tint = if (item.pinned) AccentBlue else TextMuted, modifier = Modifier.size(18.dp))
                 }
             }
-            if (!selectionMode) IconButton(onClick = { copy("用户名", item.username) }) { Icon(Icons.Rounded.ContentCopy, "复制用户名") }
+            if (item is PasswordRow && !selectionMode) IconButton(onClick = { copy(label, login) }, enabled = login.isNotBlank()) {
+                Icon(Icons.Rounded.ContentCopy, "复制用户名")
+            }
+            if (item is AccountRow && item.remaining != null) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(42.dp)) {
+                    CircularProgressIndicator(
+                        progress = { item.remaining.toFloat() / item.period.coerceAtLeast(1) },
+                        modifier = Modifier.size(38.dp), strokeWidth = 3.dp, strokeCap = StrokeCap.Round,
+                        color = if (item.remaining <= 10) WarmOrange else AccentBlue, trackColor = GlassBorder,
+                    )
+                    Text(item.remaining.toString(), style = MaterialTheme.typography.labelSmall)
+                }
+            }
             if (!selectionMode) Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "密码操作") }
+                IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "记录操作") }
                 DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem({ Text("复制密码") }, { menu = false; copyPassword() }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) })
-                    DropdownMenuItem({ Text("显示密码") }, { menu = false; reveal() })
-                    if (isSafeWebUrl(item.url)) DropdownMenuItem({ Text("打开网站") }, {
-                        menu = false
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.url)))
-                    })
+                    DropdownMenuItem({ Text("复制$label") }, { menu = false; copy(label, login) }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) })
+                    if (item is PasswordRow) {
+                        DropdownMenuItem({ Text("复制密码") }, { menu = false; copyPassword?.invoke(item) })
+                        DropdownMenuItem({ Text("显示密码") }, { menu = false; reveal?.invoke(item) })
+                        if (isSafeWebUrl(item.url)) DropdownMenuItem({ Text("打开网站") }, {
+                            menu = false
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.url)))
+                        })
+                    }
                     DropdownMenuItem({ Text("编辑") }, { menu = false; edit() }, leadingIcon = { Icon(Icons.Rounded.Edit, null) })
+                    if (item is AccountRow) DropdownMenuItem({ Text("查看 URI") }, { menu = false; showUri?.invoke(item) }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) })
                     DropdownMenuItem({ Text("分组") }, { menu = false; assign() }, leadingIcon = { Icon(Icons.Rounded.Folder, null) })
                     DropdownMenuItem({ Text(if (item.favorite) "取消收藏" else "收藏") }, { menu = false; favorite() }, leadingIcon = { Icon(Icons.Rounded.Star, null) })
                     DropdownMenuItem({ Text(if (item.pinned) "取消置顶" else "置顶") }, { menu = false; pin() }, leadingIcon = { Icon(Icons.Rounded.PushPin, null) })
+                    if (item is AccountRow && item.otpType == "hotp") DropdownMenuItem({ Text("下一个 HOTP") }, { menu = false; next?.invoke(item) })
                     DropdownMenuItem({ Text("删除", color = MaterialTheme.colorScheme.error) }, { menu = false; delete() }, leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) })
                 }
             }
@@ -921,24 +886,38 @@ private fun PasswordCard(
 @Composable
 private fun SelectionActionBar(
     count: Int,
+    total: Int,
     clear: () -> Unit,
-    favorite: () -> Unit,
-    unfavorite: () -> Unit,
-    pin: () -> Unit,
-    unpin: () -> Unit,
+    selectAll: () -> Unit,
+    favorite: (Boolean) -> Unit,
+    pin: (Boolean) -> Unit,
     group: () -> Unit,
     delete: () -> Unit,
-    export: (() -> Unit)? = null,
+    export: (() -> Unit)?,
 ) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        item { AssistChip(onClick = clear, label = { Text("已选 $count · 完成") }) }
-        if (export != null) item { AssistChip(onClick = export, leadingIcon = { Icon(Icons.Rounded.FileDownload, null, Modifier.size(16.dp)) }, label = { Text("导出") }) }
-        item { AssistChip(onClick = favorite, leadingIcon = { Icon(Icons.Rounded.Star, null, Modifier.size(16.dp)) }, label = { Text("收藏") }) }
-        item { AssistChip(onClick = unfavorite, label = { Text("取消收藏") }) }
-        item { AssistChip(onClick = pin, leadingIcon = { Icon(Icons.Rounded.PushPin, null, Modifier.size(16.dp)) }, label = { Text("置顶") }) }
-        item { AssistChip(onClick = unpin, label = { Text("取消置顶") }) }
-        item { AssistChip(onClick = group, leadingIcon = { Icon(Icons.Rounded.Folder, null, Modifier.size(16.dp)) }, label = { Text("分组") }) }
-        item { AssistChip(onClick = delete, leadingIcon = { Icon(Icons.Rounded.Delete, null, Modifier.size(16.dp)) }, label = { Text("删除") }) }
+    var more by remember { mutableStateOf(false) }
+    Surface(color = GlassSurface) {
+        Column(Modifier.navigationBarsPadding().padding(horizontal = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("已选 $count / $total", modifier = Modifier.weight(1f))
+                TextButton(onClick = selectAll, enabled = count < total) { Text("全选") }
+                TextButton(onClick = clear) { Text("取消选择") }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                if (export != null) TextButton(onClick = export) { Text("导出") }
+                TextButton(onClick = group) { Text("分组") }
+                Box {
+                    TextButton(onClick = { more = true }) { Text("更多") }
+                    DropdownMenu(more, { more = false }) {
+                        DropdownMenuItem({ Text("收藏") }, { more = false; favorite(true) })
+                        DropdownMenuItem({ Text("取消收藏") }, { more = false; favorite(false) })
+                        DropdownMenuItem({ Text("置顶") }, { more = false; pin(true) })
+                        DropdownMenuItem({ Text("取消置顶") }, { more = false; pin(false) })
+                    }
+                }
+                TextButton(onClick = delete) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            }
+        }
     }
 }
 

@@ -38,6 +38,7 @@ def _bridge_app(tmp_path: Path) -> SimpleNamespace:
         password_sort_direction="descending",
         otp_show_pinned=True,
         password_show_pinned=True,
+        values={},
         otp_codes_visible=True,
         passwords_visible=True,
     )
@@ -252,6 +253,43 @@ def test_mui_account_copy_uses_full_account_value_and_feedback(tmp_path):
     assert copied == ["alice@example.com"]
     assert result["message"] == "已复制 Example 的账号。"
     assert statuses == ["已复制 Example 的账号。"]
+
+
+def test_copy_notes_preserves_full_text_and_skips_empty_notes(tmp_path):
+    bridge = MuiBridge.__new__(MuiBridge)
+    app = bridge.app = _bridge_app(tmp_path)
+    copied: list[str] = []
+    app.clipboard_clear = copied.clear
+    app.clipboard_append = copied.append
+    app._show_status = lambda message: None
+    entry = app.vault.entries[0]
+    note = "第一行\n第二行" + "字" * 120
+    entry.notes = note
+    bridge._dispatch("copy_notes", {"id": entry.id})
+    entry.notes = ""
+    with pytest.raises(MuiBridgeError):
+        bridge._dispatch("copy_notes", {"id": entry.id})
+    assert copied == [note]
+    password = app.vault.password_entries[0]
+    password.notes = note + "密码备注"
+    bridge._dispatch("copy_notes", {"module": "passwords", "id": password.id})
+    assert copied == [password.notes]
+
+
+def test_record_columns_persist_independently(tmp_path):
+    from infrastructure.settings_store import SettingsStore
+
+    bridge = MuiBridge.__new__(MuiBridge)
+    app = bridge.app = _bridge_app(tmp_path)
+    app.settings = SettingsStore(tmp_path / "settings.json")
+    app.settings_repository.save = lambda settings: settings.save()
+    for module, width in [("otp", 120), ("passwords", 260)]:
+        bridge._dispatch("set_columns", {"module": module, "widths": {"notes": width}, "hidden": ["code", "url"]})
+    app.settings.load()
+    assert app.settings.values["otp_column_widths"] == {"notes": 120}
+    assert app.settings.values["passwords_column_widths"] == {"notes": 260}
+    assert app.settings.values["otp_hidden_columns"] == ["code"]
+    assert app.settings.values["passwords_hidden_columns"] == ["url"]
 
 
 def test_mui_loopback_server_rejects_unauthenticated_api_and_path_escape(tmp_path):

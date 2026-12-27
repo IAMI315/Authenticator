@@ -20,6 +20,7 @@ export interface DashboardStat {
 }
 
 export interface RecordRow {
+  groupIds?: string[];
   id: string;
   title: string;
   account: string;
@@ -33,6 +34,7 @@ export interface RecordRow {
   url?: string;
   favorite: boolean;
   pinned: boolean;
+  notes?: string;
   invalid?: boolean;
   highlighted?: boolean;
 }
@@ -52,6 +54,8 @@ export interface SortState {
 export interface Snapshot {
   ready: boolean;
   appVersion?: string;
+  hiddenColumns?: string[];
+  columnWidths?: Record<string, number>;
   locked: boolean;
   busy: boolean;
   module: ModuleName;

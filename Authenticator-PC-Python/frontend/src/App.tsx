@@ -1,7 +1,6 @@
+import { useRecordColumns } from "./useRecordColumns";
 import {
   AddRounded,
-  ArrowDownwardRounded,
-  ArrowUpwardRounded,
   ChevronLeftRounded,
   ChevronRightRounded,
   ContentCopyRounded,
@@ -61,12 +60,8 @@ import {
   Snackbar,
   Stack,
   Switch,
-  Table,
-  TableBody,
   TableCell,
   TableContainer,
-  TableHead,
-  TableRow,
   TextField,
   ThemeProvider,
   ToggleButton,
@@ -84,7 +79,7 @@ import { useWorkspaceModule } from "./useWorkspaceModule";
 import { AppIcon } from "./AppIcon";
 
 const NAV_WIDTH = 218;
-const TABLE_ROW_HEIGHT = 64;
+import { RecordTable, TABLE_ROW_HEIGHT } from "./RecordTable";
 const TABLE_OVERSCAN = 8;
 const ServerWorkspace = lazy(() => import("./ServerWorkspace").then((module) => ({ default: module.ServerWorkspace })));
 const EMPTY_SNAPSHOT: Snapshot = {
@@ -220,67 +215,12 @@ export default function App() {
   return compactPage ? <CompactApp /> : <FullApp />;
 }
 
-function FullApp() {
-  const pageActive = usePageActivity();
-  const { module, ready: moduleReady, select: selectModule, error: moduleError } = useWorkspaceModule(pageActive);
-  const [query, setQuery] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [scope, setScope] = useState("all");
-  const [sort, setSort] = useState<SortState>({ field: "created", direction: "descending" });
-  const [showPinned, setShowPinned] = useState(true);
-  const [data, setData] = useState<Snapshot>(EMPTY_SNAPSHOT);
-  const [dynamicRows, setDynamicRows] = useState<Record<string, DynamicRecordRow>>({});
-  const [selected, setSelected] = useState<string[]>([]);
-  const [dialog, setDialog] = useState<DialogKind>(null);
-  const [recordForm, setRecordForm] = useState<RecordForm | null>(null);
-  const [revealId, setRevealId] = useState<string | null>(null);
-  const [revealedPassword, setRevealedPassword] = useState("");
-  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, string>>({});
-  const [hiddenPasswordIds, setHiddenPasswordIds] = useState<string[]>([]);
-  const [otpVisibilityOverrides, setOtpVisibilityOverrides] = useState<string[]>([]);
-  const [toast, setToast] = useState("");
-  const [error, setError] = useState("");
-  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
-  const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
-  const [confirmAction, setConfirmAction] = useState<"delete" | null>(null);
-  const [sideNavExpanded, setSideNavExpanded] = useState(false);
-  const tableContainerRef = useRef<HTMLDivElement>(null);
-  const tableScrollFrame = useRef<number | null>(null);
-  const pendingTableScrollTop = useRef(0);
-  const [tableScrollTop, setTableScrollTop] = useState(0);
-  const [tableViewportHeight, setTableViewportHeight] = useState(0);
-  const narrowNavigation = useMediaQuery("(max-width:1119px)");
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedQuery(query), 180);
-    return () => window.clearTimeout(timer);
-  }, [query]);
-
-  const state: QueryState = useMemo(() => ({ module, query: debouncedQuery, scope, sort, showPinned }), [module, debouncedQuery, scope, sort, showPinned]);
-  const refresh = useCallback(async () => {
-    try {
-      const next = await snapshot({ ...state });
-      setData(next);
-      setDynamicRows({});
-      setVisiblePasswords({});
-      setError("");
-      if (next.locked) {
-        setSelected([]);
-        setRevealId(null);
-        setRevealedPassword("");
-      }
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "无法连接本地界面服务");
-    }
-  }, [state]);
-
-  useEffect(() => {
-    if (!moduleReady) return;
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 15_000);
-    return () => window.clearInterval(timer);
-  }, [moduleReady, refresh]);
-
+function useOtpPolling(
+  moduleReady: boolean, data: Snapshot, state: QueryState | { module: ModuleName; query: string; compact: boolean },
+  refresh: () => void, setDynamicRows: (rows: Record<string, DynamicRecordRow>) => void,
+  setData: React.Dispatch<React.SetStateAction<Snapshot>>, setError: (error: string) => void,
+) {
+  const { module } = state;
   const refreshDynamic = useCallback(async () => {
     try {
       const next = await dynamicSnapshot({
@@ -310,6 +250,100 @@ function FullApp() {
     const timer = window.setInterval(() => void refreshDynamic(), 1_000);
     return () => window.clearInterval(timer);
   }, [module, moduleReady, data.module, refreshDynamic]);
+}
+
+function usePasswordPreview(
+  active: boolean, data: Snapshot, visiblePasswordIds: string[],
+  setVisiblePasswords: React.Dispatch<React.SetStateAction<Record<string, string>>>, setError: (error: string) => void,
+) {
+  useEffect(() => {
+    if (!active || data.module !== "passwords" || data.locked || !visiblePasswordIds.length) { setVisiblePasswords({}); return; }
+    let cancelled = false;
+    setVisiblePasswords((current) => Object.fromEntries(Object.entries(current).filter(([id]) => visiblePasswordIds.includes(id))));
+    const timer = window.setTimeout(() => {
+      void invoke<{ passwords: Record<string, string> }>("visible_passwords", { ids: visiblePasswordIds })
+        .then((result) => { if (!cancelled) setVisiblePasswords(result.passwords); })
+        .catch((caught) => { if (!cancelled) setError(caught instanceof Error ? caught.message : "无法读取密码"); });
+    }, 40);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [active, data.module, setVisiblePasswords, setError, data.locked, visiblePasswordIds, data.rows]);
+}
+
+function FullApp() {
+  const pageActive = usePageActivity();
+  const { module, ready: moduleReady, select: selectModule, error: moduleError } = useWorkspaceModule(pageActive);
+  const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [scope, setScope] = useState("all");
+  const [sort, setSort] = useState<SortState>({ field: "created", direction: "descending" });
+  const [showPinned, setShowPinned] = useState(true);
+  const [data, setData] = useState<Snapshot>(EMPTY_SNAPSHOT);
+  const [dynamicRows, setDynamicRows] = useState<Record<string, DynamicRecordRow>>({});
+  const [selected, setSelected] = useState<string[]>([]);
+  const [rowMenu, setRowMenu] = useState<{ anchor: HTMLElement; row: RecordRow } | null>(null);
+  const [groupTargets, setGroupTargets] = useState<RecordRow[]>([]);
+  const requestNumber = useRef(0);
+  const [dialog, setDialog] = useState<DialogKind>(null);
+  const [recordForm, setRecordForm] = useState<RecordForm | null>(null);
+  const [revealId, setRevealId] = useState<string | null>(null);
+  const [revealedPassword, setRevealedPassword] = useState("");
+  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, string>>({});
+  const [hiddenPasswordIds, setHiddenPasswordIds] = useState<string[]>([]);
+  const [otpVisibilityOverrides, setOtpVisibilityOverrides] = useState<string[]>([]);
+  const [toast, setToast] = useState("");
+  const [error, setError] = useState("");
+  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
+  const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"delete" | null>(null);
+  const [sideNavExpanded, setSideNavExpanded] = useState(false);
+  const [tableWidth, setTableWidth] = useState(0);
+  const layout = useRecordColumns(module, data, tableWidth, setError);
+  const tableContainerRef = useRef<HTMLDivElement>(null);
+  const tableScrollFrame = useRef<number | null>(null);
+  const pendingTableScrollTop = useRef(0);
+  const [tableScrollTop, setTableScrollTop] = useState(0);
+  const [tableViewportHeight, setTableViewportHeight] = useState(0);
+  const narrowNavigation = useMediaQuery("(max-width:1119px)");
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(query), 180);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const state: QueryState = useMemo(() => ({ module, query: debouncedQuery, scope, sort, showPinned }), [module, debouncedQuery, scope, sort, showPinned]);
+  const currentState = useRef(state);
+  currentState.current = state;
+  const refresh = useCallback(async () => {
+    if (currentState.current !== state) return;
+    const request = ++requestNumber.current;
+    try {
+      const next = await snapshot({ ...state });
+      if (request !== requestNumber.current || currentState.current !== state) return;
+      const visible = new Set(next.rows.map(row => row.id));
+      setSelected(current => current.filter(id => visible.has(id)));
+      setData(next);
+      setDynamicRows({});
+      setVisiblePasswords({});
+      setError("");
+      if (next.locked) {
+        setSelected([]);
+        setRevealId(null);
+        setRevealedPassword("");
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "无法连接本地界面服务");
+    }
+  }, [state]);
+
+  useEffect(() => {
+    if (!moduleReady) return;
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [moduleReady, refresh]);
+
+  useOtpPolling(moduleReady, data, state, refresh, setDynamicRows, setData, setError);
+
 
   useEffect(() => {
     setScope("all");
@@ -325,7 +359,9 @@ function FullApp() {
     setVisiblePasswords({});
     setHiddenPasswordIds([]);
     setOtpVisibilityOverrides([]);
-  }, [module, scope]);
+    setRowMenu(null);
+    setExportAnchor(null);
+  }, [module, scope, query, debouncedQuery, showPinned]);
 
   useEffect(() => {
     setVisiblePasswords({});
@@ -349,7 +385,10 @@ function FullApp() {
   useEffect(() => {
     const container = tableContainerRef.current;
     if (!container || module === "servers") return undefined;
-    const updateViewport = () => setTableViewportHeight(container.clientHeight);
+    const updateViewport = () => {
+      setTableViewportHeight(container.clientHeight);
+      setTableWidth(container.clientWidth);
+    };
     updateViewport();
     const observer = new ResizeObserver(updateViewport);
     observer.observe(container);
@@ -426,17 +465,9 @@ function FullApp() {
     () => renderedRows.filter((row) => !hiddenPasswordIds.includes(row.id)).map((row) => row.id),
     [renderedRows, hiddenPasswordIds],
   );
-  useEffect(() => {
-    setVisiblePasswords({});
-    if (!pageActive || module !== "passwords" || data.locked || !data.passwordsVisible || !visiblePasswordIds.length) return;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void invoke<{ passwords: Record<string, string> }>("visible_passwords", { ids: visiblePasswordIds })
-        .then((result) => { if (!cancelled) setVisiblePasswords(result.passwords); })
-        .catch((caught) => { if (!cancelled) setError(caught instanceof Error ? caught.message : "无法读取密码"); });
-    }, 40);
-    return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [pageActive, module, data.locked, data.passwordsVisible, visiblePasswordIds, data.rows]);
+  usePasswordPreview(pageActive && moduleReady && module === "passwords" && data.passwordsVisible && layout.visible("password"),
+    data, visiblePasswordIds, setVisiblePasswords, setError);
+
   const handleTableScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     pendingTableScrollTop.current = event.currentTarget.scrollTop;
     if (tableScrollFrame.current !== null) return;
@@ -490,16 +521,32 @@ function FullApp() {
     }
   };
 
-  const copy = (kind: "account" | "code" | "username" | "password", id = selected[0]) => {
-    if (id) void run(`copy_${kind}`, { id }, kind === "account" ? "账号已复制" : kind === "code" ? "验证码已复制" : kind === "username" ? "用户名已复制" : "密码已复制");
+  const copy = (kind: "account" | "code" | "username" | "password" | "notes", id = selected[0]) => {
+    if (id) void run(`copy_${kind}`, { id, module }, kind === "notes" ? "备注已复制" : kind === "account" ? "账号已复制" : kind === "code" ? "验证码已复制" : kind === "username" ? "用户名已复制" : "密码已复制");
   };
 
-  const openGroups = () => setDialog("groups");
+  const openGroups = () => {
+    const ids = new Set(selected);
+    setGroupTargets(data.rows.filter(row => ids.has(row.id)));
+    setDialog("groups");
+  };
+  const rowAction = (action: "edit" | "copy" | "groups" | "delete") => {
+    if (!rowMenu) return;
+    const { row } = rowMenu;
+    setRowMenu(null);
+    if (action === "edit") void editRecord(row.id);
+    if (action === "copy") copy(module === "otp" ? "code" : "password", row.id);
+    if (action === "groups") {
+      setGroupTargets([row]);
+      setDialog("groups");
+    }
+    if (action === "delete") {
+      setSelected([row.id]);
+      setConfirmAction("delete");
+      setDialog("confirm");
+    }
+  };
   const isOtp = module === "otp";
-  const columns = isOtp
-    ? [["service", "服务"], ["account", "账号"], ["code", "验证码"], ["remaining", "剩余"], ["type", "类型"], ["created", "创建时间"]]
-    : [["name", "名称/服务"], ["username", "用户名"], ["password", "密码"], ["url", "网址"], ["created", "创建时间"]];
-
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
@@ -546,44 +593,32 @@ function FullApp() {
 
             <Paper variant="outlined" sx={{ minHeight: 0, flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", borderColor: "rgba(148,163,184,.22)", bgcolor: "rgba(255,255,255,.76)", backdropFilter: "blur(20px)" }}>
               <Box sx={{ display: "flex", alignItems: "center", gap: 1, px: 1.8, py: 1.1, borderBottom: "1px solid rgba(148,163,184,.17)" }}>
-                <Typography sx={{ fontWeight: 800 }}>{isOtp ? "账号列表" : "密码列表"}</Typography><Typography variant="caption" color="text.secondary">{data.summary}</Typography><Box sx={{ flex: 1 }} />
+                <Typography noWrap sx={{ fontWeight: 800, flexShrink: 0 }}>{isOtp ? "账号列表" : "密码列表"}</Typography><Typography noWrap variant="caption" color="text.secondary">{data.summary}</Typography><Box sx={{ flex: 1 }} />
                 <TextField size="small" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={isOtp ? "搜索账号" : "搜索密码记录"} sx={{ width: 245 }} slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRounded fontSize="small" /></InputAdornment> } }} />
                 <Tooltip title="显示或隐藏置顶记录"><Button size="small" variant={showPinned ? "contained" : "outlined"} startIcon={<PushPinRounded />} onClick={() => { const next = !showPinned; setShowPinned(next); void run("set_show_pinned", { module, value: next }); }}>置顶可见</Button></Tooltip>
+                {layout.chooser}
                 <Button size="small" startIcon={<FolderOutlined />} onClick={openGroups}>分组</Button>
               </Box>
-              <TableContainer ref={tableContainerRef} onScroll={handleTableScroll} sx={{ flex: 1, overflowY: "auto" }}><Table stickyHeader size="small" aria-label={isOtp ? "验证码账号列表" : "密码记录列表"} sx={{ tableLayout: "fixed" }}>
-                <TableHead><TableRow>
-                  <TableCell padding="checkbox"><Checkbox size="small" checked={data.rows.length > 0 && selected.length === data.rows.length} indeterminate={selected.length > 0 && selected.length < data.rows.length} onChange={selectAll} /></TableCell>
-                  <TableCell sx={{ width: 38 }} />
-                  {columns.map(([field, label]) => <TableCell key={field} onClick={() => field !== "code" && field !== "remaining" && field !== "password" && changeSort(field)} sx={{ cursor: ["code", "remaining", "password"].includes(field) ? "default" : "pointer", whiteSpace: "nowrap" }}>{label}{sort.field === field && (sort.direction === "ascending" ? <ArrowUpwardRounded sx={{ fontSize: 14, verticalAlign: "middle", ml: .3 }} /> : <ArrowDownwardRounded sx={{ fontSize: 14, verticalAlign: "middle", ml: .3 }} />)}</TableCell>)}
-                  <TableCell align="right">操作</TableCell>
-                </TableRow></TableHead>
-              <TableBody>{virtualRange.start > 0 && <TableRow aria-hidden="true"><TableCell colSpan={columns.length + 3} sx={{ p: 0, border: 0, height: virtualRange.start * TABLE_ROW_HEIGHT, lineHeight: 0 }} /></TableRow>}{renderedRows.map((row) => <TableRow hover key={row.id} selected={selected.includes(row.id)} onClick={() => toggleSelected(row.id, false)} onDoubleClick={() => copy(isOtp ? "code" : "password", row.id)} sx={{ height: TABLE_ROW_HEIGHT, cursor: "default", "& td": { boxSizing: "border-box", height: TABLE_ROW_HEIGHT, whiteSpace: "nowrap", maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis" } }}>
-                  <TableCell padding="checkbox" onClick={(event) => event.stopPropagation()}><Checkbox size="small" checked={selected.includes(row.id)} onChange={() => toggleSelected(row.id)} /></TableCell>
+              <TableContainer ref={tableContainerRef} onScroll={handleTableScroll} sx={{ flex: 1, overflowY: "auto" }}>
+                <RecordTable layout={layout} sort={sort} changeSort={changeSort} isOtp={isOtp}
+                  rows={renderedRows} total={displayRows.length} start={virtualRange.start}
+                  selected={selected} selectAll={selectAll} toggleSelected={toggleSelected}
+                  copy={copy} flags={row => (
                   <TableCell sx={{ py: .3 }} onClick={(event) => event.stopPropagation()}><Stack spacing={-.45}><Tooltip title={row.favorite ? "取消收藏" : "收藏"}><IconButton size="small" color={row.favorite ? "warning" : "default"} onClick={() => void run("set_favorite", { module, ids: [row.id], value: !row.favorite })}>{row.favorite ? <StarRounded fontSize="small" /> : <StarBorderRounded fontSize="small" />}</IconButton></Tooltip><Tooltip title={row.pinned ? "取消置顶" : "置顶"}><IconButton size="small" color={row.pinned ? "primary" : "default"} onClick={() => void run("set_pinned", { module, ids: [row.id], value: !row.pinned })}><PushPinRounded sx={{ fontSize: 16 }} /></IconButton></Tooltip></Stack></TableCell>
-                  <TableCell>{row.title}</TableCell>
-                  {isOtp ? <>
-                    <TableCell onClick={(event) => { event.stopPropagation(); copy("account", row.id); }} sx={{ cursor: "pointer", color: "text.primary", "&:hover": { color: "primary.main", textDecoration: "underline" } }}><Tooltip title="点击复制账号"><Box component="span">{row.account}</Box></Tooltip></TableCell>
-                    <TableCell onClick={(event) => { event.stopPropagation(); copy("code", row.id); }} sx={{ color: row.invalid ? "error.main" : "primary.main", fontSize: 19, fontWeight: 800, cursor: "pointer" }}>
-                      <Stack direction="row" spacing={.2} sx={{ alignItems: "center" }}>
-                        <Box component="span" sx={{ minWidth: 0, flex: 1, letterSpacing: 1, overflow: "hidden", textOverflow: "ellipsis" }}>{row.invalid || data.otpCodesVisible !== otpVisibilityOverrides.includes(row.id) ? row.code : "••••••"}</Box>
-                        <Tooltip title={data.otpCodesVisible !== otpVisibilityOverrides.includes(row.id) ? "隐藏验证码" : "显示验证码"}><IconButton size="small" aria-label={data.otpCodesVisible !== otpVisibilityOverrides.includes(row.id) ? "隐藏验证码" : "显示验证码"} onClick={(event) => { event.stopPropagation(); setOtpVisibilityOverrides((current) => current.includes(row.id) ? current.filter((item) => item !== row.id) : [...current, row.id]); }}>{data.otpCodesVisible !== otpVisibilityOverrides.includes(row.id) ? <VisibilityOffOutlined fontSize="small" /> : <VisibilityOutlined fontSize="small" />}</IconButton></Tooltip>
-                      </Stack>
-                    </TableCell><TableCell><Chip label={formatRemaining(row)} size="small" color={row.remaining !== null && (row.remaining ?? 99) <= 10 ? "warning" : "default"} /></TableCell><TableCell>{row.type}</TableCell>
-                  </> : <>
-                    <TableCell>{row.username}</TableCell>
-                    <TableCell onClick={(event) => { event.stopPropagation(); void revealPassword(row.id); }} sx={{ cursor: "pointer", color: (data.passwordsVisible ? !hiddenPasswordIds.includes(row.id) : revealId === row.id) ? "text.primary" : "text.secondary" }}>
-                      <Stack direction="row" spacing={.2} sx={{ alignItems: "center" }}>
-                        <Box component="span" sx={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", letterSpacing: (data.passwordsVisible ? !hiddenPasswordIds.includes(row.id) : revealId === row.id) ? 0 : 1.4 }}>{data.passwordsVisible ? (hiddenPasswordIds.includes(row.id) ? row.password : visiblePasswords[row.id] ?? row.password) : (revealId === row.id ? revealedPassword : row.password)}</Box>
-                        <Tooltip title={(data.passwordsVisible ? !hiddenPasswordIds.includes(row.id) : revealId === row.id) ? "隐藏密码" : "显示密码"}><IconButton size="small" aria-label={(data.passwordsVisible ? !hiddenPasswordIds.includes(row.id) : revealId === row.id) ? "隐藏密码" : "显示密码"} onClick={(event) => { event.stopPropagation(); void revealPassword(row.id); }}>{(data.passwordsVisible ? !hiddenPasswordIds.includes(row.id) : revealId === row.id) ? <VisibilityOffOutlined fontSize="small" /> : <VisibilityOutlined fontSize="small" />}</IconButton></Tooltip>
-                      </Stack>
-                    </TableCell><TableCell>{row.url || "-"}</TableCell>
-                  </>}
-                  <TableCell>{row.createdAt}</TableCell>
-                  <TableCell align="right" onClick={(event) => event.stopPropagation()}><Tooltip title="编辑"><IconButton size="small" onClick={() => void editRecord(row.id)}><EditOutlined fontSize="small" /></IconButton></Tooltip>{!isOtp && row.url && <Tooltip title="打开网站"><IconButton size="small" onClick={() => void run("open_website", { id: row.id })}><LaunchRounded fontSize="small" /></IconButton></Tooltip>}<IconButton size="small" onClick={() => toggleSelected(row.id, false)}><MoreVertRounded fontSize="small" /></IconButton></TableCell>
-                </TableRow>)}{virtualRange.end < displayRows.length && <TableRow aria-hidden="true"><TableCell colSpan={columns.length + 3} sx={{ p: 0, border: 0, height: (displayRows.length - virtualRange.end) * TABLE_ROW_HEIGHT, lineHeight: 0 }} /></TableRow>}</TableBody>
-              </Table></TableContainer>
-              <Divider /><Box sx={{ minHeight: 54, px: 1.5, display: "flex", gap: .75, alignItems: "center" }}><Box sx={{ mr: "auto", minWidth: 0 }}>{selected.length > 0 && <Typography variant="caption" color="text.secondary">已选择 {selected.length} 项</Typography>}</Box>
+                  )} actions={row => (
+                  <TableCell align="right" onClick={(event) => event.stopPropagation()}><Tooltip title="编辑"><IconButton size="small" onClick={() => void editRecord(row.id)}><EditOutlined fontSize="small" /></IconButton></Tooltip>{!isOtp && row.url && <Tooltip title="打开网站"><IconButton size="small" onClick={() => void run("open_website", { id: row.id })}><LaunchRounded fontSize="small" /></IconButton></Tooltip>}<IconButton size="small" aria-label="更多操作" onClick={event => setRowMenu({ anchor: event.currentTarget, row })}><MoreVertRounded fontSize="small" /></IconButton></TableCell>
+                  )}
+                  secretVisible={row => isOtp ? data.otpCodesVisible !== otpVisibilityOverrides.includes(row.id)
+                    : data.passwordsVisible ? !hiddenPasswordIds.includes(row.id) : revealId === row.id}
+                  password={row => data.passwordsVisible ? visiblePasswords[row.id] : revealId === row.id ? revealedPassword : undefined}
+                  toggleSecret={id => isOtp ? setOtpVisibilityOverrides(current => current.includes(id)
+                    ? current.filter(item => item !== id) : [...current, id]) : void revealPassword(id)}
+                />
+              </TableContainer>
+              <Divider /><Box sx={{ minHeight: 54, px: 1.5, display: "flex", flexWrap: "wrap", gap: .75, alignItems: "center" }}><Box sx={{ mr: "auto", minWidth: 0 }}>{selected.length > 0 && <Typography variant="caption" color="text.secondary">已选择 {selected.length} 项</Typography>}</Box>
+                {selected.length > 0 && <Button size="small" onClick={() => setSelected([])}>取消选择</Button>}
+                {isOtp && selected.length > 0 && <Button size="small" variant="contained" startIcon={<DownloadRounded />}
+                  disabled={data.locked || data.busy} onClick={event => setExportAnchor(event.currentTarget)}>导出所选</Button>}
                 {isOtp ? <Button size="small" startIcon={<ContentCopyRounded />} disabled={!oneSelected} onClick={() => copy("code")}>复制验证码</Button> : <><Button size="small" startIcon={<ContentCopyRounded />} disabled={!oneSelected} onClick={() => copy("username")}>复制用户名</Button><Button size="small" variant="contained" startIcon={<ContentCopyRounded />} disabled={!oneSelected} onClick={() => copy("password")}>复制密码</Button><Button size="small" startIcon={(data.passwordsVisible ? !hiddenPasswordIds.includes(selected[0]) : revealId === selected[0]) ? <VisibilityOffOutlined /> : <VisibilityOutlined />} disabled={!oneSelected} onClick={() => activeRow && void revealPassword(activeRow.id)}>{(data.passwordsVisible ? !hiddenPasswordIds.includes(selected[0]) : revealId === selected[0]) ? "隐藏" : "显示"}</Button></>}
                 <Button size="small" startIcon={<FolderOutlined />} disabled={!selected.length} onClick={openGroups}>分组</Button><Button size="small" startIcon={<StarRounded />} disabled={!selected.length} onClick={() => void run("set_favorite", { module, ids: selected, value: true }, "已收藏所选记录")}>收藏</Button><Button size="small" startIcon={<PushPinRounded />} disabled={!selected.length} onClick={() => void run("set_pinned", { module, ids: selected, value: true }, "已置顶所选记录")}>置顶</Button><Button size="small" color="error" startIcon={<DeleteOutlineRounded />} disabled={!selected.length} onClick={() => { setConfirmAction("delete"); setDialog("confirm"); }}>删除</Button>
               </Box>
@@ -591,11 +626,17 @@ function FullApp() {
           </Box>
         </Box>}
 
+        <Menu anchorEl={rowMenu?.anchor} open={Boolean(rowMenu)} onClose={() => setRowMenu(null)}>
+          <MenuItem onClick={() => rowAction("edit")}>编辑</MenuItem>
+          <MenuItem onClick={() => rowAction("copy")}>{isOtp ? "复制验证码" : "复制密码"}</MenuItem>
+          <MenuItem onClick={() => rowAction("groups")}>分组</MenuItem>
+          <MenuItem sx={{ color: "error.main" }} onClick={() => rowAction("delete")}>删除</MenuItem>
+        </Menu>
         <Menu anchorEl={moreAnchor} open={Boolean(moreAnchor)} onClose={() => setMoreAnchor(null)}><MenuItem onClick={() => { setMoreAnchor(null); setDialog("settings"); }}><SettingsOutlined fontSize="small" /><Box sx={{ ml: 1 }}>设置</Box></MenuItem><MenuItem onClick={() => { setMoreAnchor(null); setDialog("help"); }}><HelpOutlineRounded fontSize="small" /><Box sx={{ ml: 1 }}>本机 API 说明</Box></MenuItem></Menu>
         <Menu anchorEl={exportAnchor} open={Boolean(exportAnchor)} onClose={() => setExportAnchor(null)}><MenuItem onClick={() => { setExportAnchor(null); void run("export_encrypted", isOtp && selected.length ? { ids: selected } : {}); }}>{isOtp && selected.length ? `加密导出所选 ${selected.length} 个账号` : "加密备份（推荐）"}</MenuItem><MenuItem onClick={() => { setExportAnchor(null); void run("export_plain", isOtp && selected.length ? { ids: selected } : {}); }}>{isOtp && selected.length ? `明文导出所选 ${selected.length} 个账号` : "明文 JSON"}</MenuItem><MenuItem onClick={() => { setExportAnchor(null); void run("export_google", isOtp && selected.length ? { ids: selected } : {}); }}>{isOtp && selected.length ? `为所选 ${selected.length} 个账号生成 Google 二维码` : "Google Authenticator 二维码"}</MenuItem></Menu>
 
         <RecordDialog open={dialog === "record"} module={module} form={recordForm} groups={data.groups} onClose={() => setDialog(null)} onChange={setRecordForm} onSave={() => void saveRecord()} onScan={() => void run("scan", {}, "请在屏幕上选择二维码区域").then(() => setDialog(null))} onGenerate={async () => { try { const result = await invoke<{ password: string }>("generate_password"); setRecordForm((current) => current ? { ...current, password: result.password } : current); } catch (caught) { setError(caught instanceof Error ? caught.message : "无法生成密码"); } }} />
-        <GroupDialog open={dialog === "groups"} module={module} groups={data.groups} selected={selected} onClose={() => setDialog(null)} onRun={run} />
+        {dialog === "groups" && <GroupDialog module={module} groups={data.groups} targets={groupTargets} onClose={() => setDialog(null)} onRun={run} />}
         <SettingsDialog open={dialog === "settings"} snapshot={data} onClose={() => setDialog(null)} onRun={run} />
         <UnlockDialog open={dialog === "unlock"} onClose={() => setDialog(null)} onUnlock={async (password) => { const result = await run("unlock", { password }, "保险库已解锁"); if (result) setDialog(null); }} />
         <InfoDialog open={dialog === "help"} title="本机 API" onClose={() => setDialog(null)}><Typography variant="body2">服务地址：{data.apiEndpoint || "未启动"}</Typography><Typography variant="body2" sx={{ mt: 1 }}>接口仅监听本机，保险库锁定时不会返回账号或密钥。访问令牌不会显示在网页中，可在设置中复制。</Typography></InfoDialog>
@@ -684,35 +725,9 @@ function CompactApp() {
     return () => observer.disconnect();
   }, []);
 
-  const refreshDynamic = useCallback(async () => {
-    try {
-      const next = await dynamicSnapshot({
-        module,
-        compact: true,
-        query,
-        rowIds: data.rows.map((row) => row.id),
-      });
-      if (next.structureChanged) {
-        void refresh();
-        return;
-      }
-      setDynamicRows(Object.fromEntries(next.rows.map((row) => [row.id, row])));
-      setData((current) => (
-        current.locked === next.locked && current.busy === next.busy && current.onTop === next.onTop && current.status === next.status
-          ? current
-          : { ...current, locked: next.locked, busy: next.busy, onTop: next.onTop, status: next.status }
-      ));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "无法连接本地界面服务");
-    }
-  }, [module, data.rows, query, refresh]);
+  const compactQuery = useMemo(() => ({ module, compact: true, query }), [module, query]);
+  useOtpPolling(moduleReady, data, compactQuery, refresh, setDynamicRows, setData, setError);
 
-  useEffect(() => {
-    if (!moduleReady || !isOtp || data.module !== module) return;
-    void refreshDynamic();
-    const timer = window.setInterval(() => void refreshDynamic(), 1_000);
-    return () => window.clearInterval(timer);
-  }, [moduleReady, isOtp, data.module, module, refreshDynamic]);
 
   useEffect(() => () => {
     if (clipboardClickTimer.current !== null) window.clearTimeout(clipboardClickTimer.current);
@@ -797,17 +812,8 @@ function CompactApp() {
   const virtualRange = virtualRowRange(displayRows.length, scrollTop, viewportHeight, rowStride, 2);
   const renderedRows = useMemo(() => displayRows.slice(virtualRange.start, virtualRange.end), [displayRows, virtualRange.start, virtualRange.end]);
   const visiblePasswordIds = useMemo(() => renderedRows.filter((row) => data.passwordsVisible !== passwordVisibilityOverrides.includes(row.id)).map((row) => row.id), [renderedRows, data.passwordsVisible, passwordVisibilityOverrides]);
-  useEffect(() => {
-    if (!moduleReady || isOtp || data.locked || !visiblePasswordIds.length) { setVisiblePasswords({}); return; }
-    let cancelled = false;
-    setVisiblePasswords((current) => Object.fromEntries(Object.entries(current).filter(([id]) => visiblePasswordIds.includes(id))));
-    const timer = window.setTimeout(() => {
-      void invoke<{ passwords: Record<string, string> }>("visible_passwords", { ids: visiblePasswordIds })
-        .then((result) => { if (!cancelled) setVisiblePasswords(result.passwords); })
-        .catch((caught) => { if (!cancelled) setError(caught instanceof Error ? caught.message : "无法读取密码"); });
-    }, 40);
-    return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [moduleReady, isOtp, data.locked, visiblePasswordIds, data.rows]);
+  usePasswordPreview(pageActive && moduleReady && !isOtp, data, visiblePasswordIds, setVisiblePasswords, setError);
+
 
   return (
     <ThemeProvider theme={theme}>
@@ -884,6 +890,7 @@ function RecordDialog({ open, module, form, groups, onClose, onChange, onSave, o
             <>
               <TextField label="服务商（选填）" value={form.issuer} onChange={(event) => set("issuer", event.target.value)} autoFocus />
               <TextField required label="账号" value={form.account} onChange={(event) => set("account", event.target.value)} />
+              <TextField label="备注（选填）" value={form.notes} onChange={(event) => set("notes", event.target.value)} slotProps={{ htmlInput: { maxLength: 1000 } }} />
               <TextField required label="密钥" value={form.secret} onChange={(event) => set("secret", event.target.value)} slotProps={{ input: { endAdornment: <InputAdornment position="end"><Tooltip title="扫码识别"><IconButton onClick={onScan}><QrCodeScannerRounded /></IconButton></Tooltip></InputAdornment> } }} />
               <FormControl fullWidth><Select value={form.otpType} onChange={(event) => set("otpType", event.target.value)}><MenuItem value="totp">基于时间（TOTP）</MenuItem><MenuItem value="hotp">基于计数器（HOTP）</MenuItem><MenuItem value="steam">Steam 令牌</MenuItem><MenuItem value="battle">Battle.net</MenuItem></Select></FormControl>
               <Stack direction="row" spacing={1}><TextField label="周期" value={form.period} onChange={(event) => set("period", event.target.value)} fullWidth disabled={form.otpType === "hotp"} /><TextField label="位数" value={form.digits} onChange={(event) => set("digits", event.target.value)} fullWidth /><TextField label="计数器" value={form.counter} onChange={(event) => set("counter", event.target.value)} fullWidth disabled={form.otpType !== "hotp"} /></Stack>
@@ -900,11 +907,58 @@ function RecordDialog({ open, module, form, groups, onClose, onChange, onSave, o
   );
 }
 
-function GroupDialog({ open, module, groups, selected, onClose, onRun }: { open: boolean; module: ModuleName; groups: Group[]; selected: string[]; onClose: () => void; onRun: (action: string, payload?: Record<string, unknown>, success?: string) => Promise<unknown> }) {
+function GroupDialog({ module, groups, targets, onClose, onRun }: {
+  module: ModuleName;
+  groups: Group[];
+  targets: RecordRow[];
+  onClose: () => void;
+  onRun: (action: string, payload?: Record<string, unknown>, success?: string) => Promise<unknown>;
+}) {
   const [name, setName] = useState("");
-  const [assigned, setAssigned] = useState<string[]>([]);
-  useEffect(() => setAssigned(groups.filter((group) => group.system).map((group) => group.id)), [groups]);
-  return <Dialog open={open} onClose={onClose} fullWidth maxWidth="xs"><DialogTitle>分组管理</DialogTitle><DialogContent dividers><Stack spacing={1.2}><Stack direction="row" spacing={1}><TextField label="新建分组" size="small" value={name} onChange={(event) => setName(event.target.value)} fullWidth /><Button variant="contained" onClick={() => { if (name.trim()) void onRun("create_group", { module, name }, "分组已创建").then(() => setName("")); }}>新建</Button></Stack>{groups.map((group) => <Stack key={group.id} direction="row" sx={{ alignItems: "center" }}><Checkbox checked={assigned.includes(group.id)} disabled={!selected.length} onChange={() => setAssigned((current) => current.includes(group.id) ? current.filter((id) => id !== group.id) : [...current, group.id])} /><Typography sx={{ flex: 1 }}>{group.name}<Typography component="span" variant="caption" color="text.secondary"> · {group.count}</Typography></Typography>{!group.system && <Button color="error" size="small" onClick={() => void onRun("delete_group", { module, id: group.id }, "分组已删除")}>删除</Button>}</Stack>)}{!selected.length && <Typography variant="caption" color="text.secondary">选择一条或多条记录后，可批量调整其分组。</Typography>}</Stack></DialogContent><DialogActions><Button onClick={onClose}>关闭</Button><Button variant="contained" disabled={!selected.length} onClick={() => void onRun("assign_groups", { module, ids: selected, groupIds: assigned }, "分组已更新").then(() => onClose())}>应用到所选记录</Button></DialogActions></Dialog>;
+  const [changes, setChanges] = useState<Record<string, boolean>>({});
+  const apply = async () => {
+    const updates = Object.fromEntries(groups.filter(group => !group.system && group.id in changes)
+      .map(group => [group.id, changes[group.id]]));
+    const result = await onRun("assign_groups", { module, ids: targets.map(row => row.id), changes: updates }, "分组已更新");
+    if (result) onClose();
+  };
+  return <Dialog open onClose={onClose} fullWidth maxWidth="xs">
+    <DialogTitle>分组管理</DialogTitle>
+    <DialogContent dividers>
+      <Stack spacing={1.2}>
+        <Stack direction="row" spacing={1}>
+          <TextField label="新建分组" size="small" value={name} onChange={event => setName(event.target.value)} fullWidth />
+          <Button variant="contained" disabled={!name.trim()} onClick={async () => {
+            if (await onRun("create_group", { module, name }, "分组已创建")) setName("");
+          }}>新建</Button>
+        </Stack>
+        {groups.map(group => {
+          const count = targets.filter(row => row.groupIds?.includes(group.id)).length;
+          const mixed = count > 0 && count < targets.length;
+          const checked = group.system || (changes[group.id] ?? (count > 0 && count === targets.length));
+          return <Stack key={group.id} direction="row" sx={{ alignItems: "center" }}>
+            <Checkbox checked={checked} indeterminate={mixed && !(group.id in changes)}
+              disabled={group.system || !targets.length} slotProps={{ input: { "aria-label": group.name } }}
+              onChange={() => setChanges(current => {
+                const next = { ...current };
+                if (mixed && current[group.id] === false) delete next[group.id];
+                else next[group.id] = !checked;
+                return next;
+              })} />
+            <Typography sx={{ flex: 1 }}>{group.name} · {group.count}</Typography>
+            {!group.system && <Button color="error" size="small" onClick={() => void onRun("delete_group", { module, id: group.id }, "分组已删除")}>删除</Button>}
+          </Stack>;
+        })}
+        <Typography variant="caption" color="text.secondary">{targets.length
+          ? "半选表示部分记录属于该组。仅更改手动调整的分组。"
+          : "选择记录后可调整分组。"}</Typography>
+      </Stack>
+    </DialogContent>
+    <DialogActions>
+      <Button onClick={onClose}>关闭</Button>
+      <Button variant="contained" disabled={!targets.length || !Object.keys(changes).length} onClick={apply}>应用到所选记录</Button>
+    </DialogActions>
+  </Dialog>;
 }
 
 function SettingsDialog({ open, snapshot, onClose, onRun }: { open: boolean; snapshot: Snapshot; onClose: () => void; onRun: (action: string, payload?: Record<string, unknown>, success?: string) => Promise<unknown> }) {

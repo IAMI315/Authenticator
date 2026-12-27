@@ -180,3 +180,19 @@ class GroupService:
             return changed
 
         return self._transaction(operation)
+
+
+def updated_memberships(
+    memberships: Iterable[tuple[str, list[str]]], ids: Iterable[str], changes: dict[str, bool]
+) -> dict[str, list[str]]:
+    """Apply only explicit checkbox changes, preserving each record's other groups."""
+    wanted = set(ids)
+    assignments = {}
+    for record_id, groups in memberships:
+        if record_id in wanted:
+            kept = [group for group in groups if changes.get(group, True)]
+            kept.extend(group for group, checked in changes.items() if checked and group not in groups)
+            assignments[record_id] = kept
+    if wanted != assignments.keys():
+        raise ValueError("所选记录已变化，请重新选择")
+    return assignments

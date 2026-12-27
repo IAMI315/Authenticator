@@ -274,8 +274,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun createGroup(name: String) = mutate("分组已创建") { gateway.createGroup(name) }
     fun renameGroup(id: String, name: String) = mutate("分组已重命名") { gateway.renameGroup(id, name) }
     fun deleteGroup(id: String) = mutate("分组已删除") { gateway.deleteGroup(id) }
-    fun assignAccountGroups(id: String, groups: List<String>) = mutate("账号分组已更新") {
-        gateway.assignAccountGroups(JSONArray().put(id).toString(), JSONArray(groups).toString())
+    fun assignAccountGroups(id: String, changes: Map<String, Boolean>) = mutate("账号分组已更新") {
+        gateway.assignAccountGroups(JSONArray().put(id).toString(), JSONObject(changes).toString())
     }
 
     fun createPassword(data: JSONObject) = mutate("密码记录已添加") { gateway.createPassword(data.toString()) }
@@ -302,6 +302,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun selectAllAccounts() {
+        val state = _state.value
+        _state.value = state.copy(selectedAccountIds = state.snapshot.accounts.map { it.id }.toSet())
+    }
+
+    fun selectAllPasswords() {
+        val state = _state.value
+        _state.value = state.copy(selectedPasswordIds = state.snapshot.passwords.map { it.id }.toSet())
+    }
+
     fun clearSelections() {
         _state.value = _state.value.copy(selectedAccountIds = emptySet(), selectedPasswordIds = emptySet())
     }
@@ -321,9 +331,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         gateway.deleteAccounts(ids).also { clearSelections() }
     }
 
-    fun assignSelectedAccountGroups(groups: List<String>) = mutate("账号分组已更新") {
+    fun assignSelectedAccountGroups(changes: Map<String, Boolean>) = mutate("账号分组已更新") {
         val ids = JSONArray(_state.value.selectedAccountIds.toList()).toString()
-        gateway.assignAccountGroups(ids, JSONArray(groups).toString()).also { clearSelections() }
+        gateway.assignAccountGroups(ids, JSONObject(changes).toString()).also { clearSelections() }
     }
 
     fun setSelectedPasswordsFavorite(value: Boolean) = mutate("收藏状态已更新") {
@@ -341,15 +351,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         gateway.deletePasswords(ids).also { clearSelections() }
     }
 
-    fun assignSelectedPasswordGroups(groups: List<String>) = mutate("密码分组已更新") {
+    fun assignSelectedPasswordGroups(changes: Map<String, Boolean>) = mutate("密码分组已更新") {
         val ids = JSONArray(_state.value.selectedPasswordIds.toList()).toString()
-        gateway.assignPasswordGroups(ids, JSONArray(groups).toString()).also { clearSelections() }
+        gateway.assignPasswordGroups(ids, JSONObject(changes).toString()).also { clearSelections() }
     }
     fun createPasswordGroup(name: String) = mutate("密码分组已创建") { gateway.createPasswordGroup(name) }
     fun renamePasswordGroup(id: String, name: String) = mutate("密码分组已重命名") { gateway.renamePasswordGroup(id, name) }
     fun deletePasswordGroup(id: String) = mutate("密码分组已删除") { gateway.deletePasswordGroup(id) }
-    fun assignPasswordGroups(id: String, groups: List<String>) = mutate("密码分组已更新") {
-        gateway.assignPasswordGroups(JSONArray().put(id).toString(), JSONArray(groups).toString())
+    fun assignPasswordGroups(id: String, changes: Map<String, Boolean>) = mutate("密码分组已更新") {
+        gateway.assignPasswordGroups(JSONArray().put(id).toString(), JSONObject(changes).toString())
     }
 
     fun getServer(id: String, callback: (JSONObject) -> Unit) = viewModelScope.launch {

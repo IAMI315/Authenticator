@@ -18,6 +18,10 @@ DEFAULT_WINDOW_SIZE = "960x640"
 MIN_WINDOW_WIDTH = 860
 MIN_WINDOW_HEIGHT = 520
 SECURE_SETTING_KEYS = frozenset({"api_token", "compact_clipboard", "last_issuer"})
+RECORD_COLUMNS = {
+    "otp": {"service", "account", "code", "remaining", "type", "notes", "created"},
+    "passwords": {"name", "username", "password", "url", "notes", "created"},
+}
 OTP_SORT_FIELDS = frozenset({"service", "account", "type", "created"})
 PASSWORD_SORT_FIELDS = frozenset({"name", "username", "url", "created"})
 SORT_DIRECTIONS = frozenset({"ascending", "descending"})
@@ -108,6 +112,8 @@ class SettingsStore:
                 self.values["password_show_pinned"] = data.get("password_show_pinned", True) is not False
                 self.values["otp_codes_visible"] = data.get("otp_codes_visible", True) is not False
                 self.values["passwords_visible"] = data.get("passwords_visible", True) is not False
+                for module in RECORD_COLUMNS:
+                    self.set_columns(module, data.get(f"{module}_hidden_columns", []), data.get(f"{module}_column_widths", {}))
                 compact_clipboard = data.get("compact_clipboard", "")
                 if isinstance(compact_clipboard, str):
                     self.values["compact_clipboard"] = compact_clipboard
@@ -119,6 +125,18 @@ class SettingsStore:
             # 设置不是账号数据，损坏时宁可重置也不能阻止用户打开保险库。
             self.values = self._default_values()
             self.secure_dirty = False
+
+    def set_columns(self, module: str, fields: object, widths: object) -> None:
+        allowed = RECORD_COLUMNS[module]
+        if isinstance(fields, list):
+            hidden = {field for field in fields if isinstance(field, str) and field in allowed}
+            self.values[f"{module}_hidden_columns"] = sorted(hidden) if hidden != allowed else []
+
+        if isinstance(widths, dict):
+            self.values[f"{module}_column_widths"] = {
+                key: width for key, width in widths.items()
+                if key in allowed and type(width) is int and 48 <= width <= 2048
+            }
 
     @property
     def autolock_minutes(self) -> int:

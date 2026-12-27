@@ -7,3 +7,22 @@
 html, body, #root { width: 100%; min-width: 0; height: 100%; margin: 0; overflow: hidden; }
 * { box-sizing: border-box; }
 button, input, textarea { font: inherit; }
+
+.column-resizer {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.column-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 22% 3px;
+  width: 2px;
+  background: #b1c2d6;
+}
+.column-resizer:is(:hover, :focus-visible, :active)::after {
+  inset-block: 0;
+  background: #1976d2;
+}
