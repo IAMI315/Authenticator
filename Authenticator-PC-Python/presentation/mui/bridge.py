@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard, get_args
 from urllib.parse import urlparse
 
 from application.group_service import updated_memberships
@@ -296,17 +296,23 @@ class MuiBridge:
             raise MuiBridgeError(str(error)) from error
         raise MuiBridgeError("不支持的终端操作")
 
+    @staticmethod
+    def _is_module(value: object) -> TypeGuard[ModuleName]:
+        return isinstance(value, str) and value in get_args(ModuleName)
+
     def _require_module(self, payload: dict[str, Any]) -> ModuleName:
         module = payload.get("module")
-        if module not in {"otp", "passwords", "servers"}:
+        if not self._is_module(module):
             raise MuiBridgeError("无效的模块")
         return module
 
     def _active_module(self) -> ModuleName:
         module = getattr(self.app, "_mui_active_module", None)
-        if module not in {"otp", "passwords", "servers"}:
+        if not self._is_module(module):
             module = getattr(getattr(self.app, "module_coordinator", None), "active", "otp")
-        return module if module in {"otp", "passwords", "servers"} else "otp"
+        if self._is_module(module):
+            return module
+        return "otp"
 
     def _set_active_module(self, payload: dict[str, Any]) -> ModuleName:
         module = self._require_module(payload)
