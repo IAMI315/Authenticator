@@ -31,7 +31,9 @@ def _create_with_tcl_retry(factory: Callable[[], _TkWindow]) -> _TkWindow:
         try:
             return factory()
         except tk.TclError as error:
-            if "Can't find a usable" not in str(error) or attempt == 2:
+            message = str(error)
+            init_failed = "Can't find a usable" in message or message == 'invalid command name "tcl_findLibrary"'
+            if not init_failed or attempt == 2:
                 raise
             time.sleep(0.05)
     raise AssertionError("unreachable")
