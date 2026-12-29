@@ -85,6 +85,18 @@ def main() -> int:
         "paramiko",
         "--exclude-module",
         "numpy",
+        "--exclude-module",
+        "pytest",
+        "--exclude-module",
+        "pydoc",
+        "--exclude-module",
+        "doctest",
+        "--exclude-module",
+        "unittest",
+        "--exclude-module",
+        "mypy",
+        "--exclude-module",
+        "ruff",
         str(ROOT / "app.py"),
     ]
     subprocess.run(command, check=True)

@@ -1,12 +1,56 @@
 :root {
-  color: #17233a;
-  background: #eef5fa;
-  font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  color: #162238;
+  background: #f3f7fb;
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --scrollbar-thumb: rgba(148, 163, 184, 0.36);
+  --scrollbar-thumb-hover: rgba(100, 116, 139, 0.55);
+  --resizer-line: rgba(148, 163, 184, 0.35);
+  --resizer-active: #2684f2;
 }
 
-html, body, #root { width: 100%; min-width: 0; height: 100%; margin: 0; overflow: hidden; }
-* { box-sizing: border-box; }
-button, input, textarea { font: inherit; }
+[data-theme="dark"] {
+  color: #edf4ff;
+  background: #0b1220;
+  --scrollbar-thumb: rgba(148, 175, 214, 0.24);
+  --scrollbar-thumb-hover: rgba(148, 175, 214, 0.42);
+  --resizer-line: rgba(148, 175, 214, 0.22);
+  --resizer-active: #4da3ff;
+}
+
+html, body, #root {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button, input, textarea {
+  font: inherit;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
 
 .column-resizer {
   position: absolute;
@@ -15,14 +59,48 @@ button, input, textarea { font: inherit; }
   cursor: col-resize;
   touch-action: none;
 }
+
 .column-resizer::after {
   content: "";
   position: absolute;
-  inset: 22% 3px;
+  inset: 24% 4px;
   width: 2px;
-  background: #b1c2d6;
+  border-radius: 2px;
+  background: var(--resizer-line);
+  transition: background-color 120ms ease, inset 120ms ease;
 }
+
 .column-resizer:is(:hover, :focus-visible, :active)::after {
-  inset-block: 0;
-  background: #1976d2;
+  inset-block: 4px;
+  background: var(--resizer-active);
+}
+
+@keyframes pulse-live {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.pulse-dot {
+  animation: pulse-live 2s ease-in-out infinite;
+}
+
+@keyframes copied-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(2px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.copied-pop {
+  animation: copied-pop 140ms ease-out forwards;
 }

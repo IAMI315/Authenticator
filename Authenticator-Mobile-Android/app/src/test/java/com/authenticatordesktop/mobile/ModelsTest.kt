@@ -79,4 +79,26 @@ class ModelsTest {
         assertEquals("654321", snapshot.withOtpDynamicValues(values).accounts.single().code)
         assertEquals(18, snapshot.withOtpDynamicValues(values).accounts.single().remaining)
     }
+
+    @Test
+    fun parsesImmutableAccountNotesAndFormatsDisplayHelpers() {
+        val snapshot = parseSnapshot(
+            """{
+                "locked": false,
+                "accounts": [{
+                    "id": "otp-1", "issuer": "GitHub", "account": "dev@studio.io",
+                    "code": "482916", "otp_type": "totp", "type_label": "TOTP",
+                    "remaining": 22, "period": 30, "notes": "生产环境主号",
+                    "favorite": false, "pinned": false, "group_ids": ["default"]
+                }]
+            }""".trimIndent(),
+        )
+        assertEquals("生产环境主号", snapshot.accounts.single().notes)
+        assertEquals("482 916", formatOtpCode("482916"))
+        assertEquals("1234 5678", formatOtpCode("12345678"))
+        assertEquals("K7R4M", formatOtpCode("K7R4M"))
+        assertEquals("github.com", extractUrlHost("https://www.github.com/org/repo"))
+        assertEquals(AppThemeMode.DARK, AppThemeMode.fromValue("dark"))
+        assertEquals(AppThemeMode.SYSTEM, AppThemeMode.fromValue("invalid"))
+    }
 }

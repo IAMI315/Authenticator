@@ -319,3 +319,25 @@ def test_mui_loopback_server_rejects_unauthenticated_api_and_path_escape(tmp_pat
         assert traversal.value.code == 404
     finally:
         bridge.close()
+
+
+def test_theme_mode_and_row_brand_metadata_round_trip(tmp_path):
+    from infrastructure.settings_store import SettingsStore
+
+    bridge = MuiBridge.__new__(MuiBridge)
+    app = bridge.app = _bridge_app(tmp_path)
+    app.settings = SettingsStore(tmp_path / "settings.json")
+    app.settings_repository.save = lambda settings: settings.save()
+    app.vault.entries[0].issuer = "GitHub"
+
+    assert bridge._dispatch("set_theme_mode", {"themeMode": "dark"}) == {"themeMode": "dark"}
+    app.settings.load()
+    assert app.settings.theme_mode == "dark"
+
+    snap = bridge._snapshot({"module": "otp", "query": "", "scope": "all", "showPinned": True, "sort": {}})
+    assert snap["themeMode"] == "dark"
+    assert snap["rows"][0]["brandKey"] == "github"
+    assert snap["rows"][0]["iconUrl"].startswith("/brand-icons/github.png")
+
+    with pytest.raises(MuiBridgeError):
+        bridge._dispatch("set_theme_mode", {"themeMode": "neon"})

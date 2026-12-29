@@ -18,7 +18,7 @@ python build_apk.py
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
-APK 文件名包含实际构建版本，例如 `release\AuthenticatorMobile-1.4.32-arm64-v8a-debug.apk`。应用版本可在“设置 → 关于”查看。验证码、密码本和服务器档案可在
+APK 文件名包含实际构建版本，例如 `release\AuthenticatorMobile-1.5.0-arm64-v8a-debug.apk`。应用版本可在“设置 → 关于”查看。验证码、密码本和服务器档案可在
 设置页分别选择排序字段和方向；验证码页会根据服务商字段动态显示常用服务商与“其他服务商”筛选，
 不会写入或改变用户的自定义分组。扫码同时支持普通
 `otpauth://` 二维码和 Google Authenticator 导出的批量迁移二维码；设置页也可以

@@ -227,18 +227,20 @@ class MainWindow(
         self._build_menu()
         self._build_widgets()
         self._update_topmost_button()
-        if self._mui_requested:
-            self.after_idle(self._initialize_mui_workspace)
-        if self.settings.compact_mode:
-            self.after_idle(lambda: self.set_compact_mode(True))
         self.search_var.trace_add("write", self._schedule_search)
         self.bind_all("<KeyPress>", self._note_activity, add="+")
         self.bind_all("<Button>", self._note_activity, add="+")
         self.bind_all("<Control-f>", lambda _event: self.module_coordinator.focus_search(), add="+")
         self.protocol("WM_DELETE_WINDOW", self._shutdown)
+        # Schedule background vault decryption before WebView2 initialization
+        # so DPAPI/AES overlaps with .NET CLR + Edge startup.
         self.after_idle(self._load_vault)
-        self.after(50, self._process_api_requests)
-        self.after(50, self._process_background_tasks)
+        if self._mui_requested:
+            self.after_idle(self._initialize_mui_workspace)
+        if self.settings.compact_mode:
+            self.after_idle(lambda: self.set_compact_mode(True))
+        self.after(10, self._process_api_requests)
+        self.after(20, self._process_background_tasks)
         self.after(1_000, self._tick)
 
     def _initialize_mui_workspace(self) -> None:
@@ -250,10 +252,6 @@ class MainWindow(
             self.mui_workspace = MuiWorkspace(self, self)
             self._set_classic_chrome_visible(False)
             self.mui_workspace.activate()
-            # Creating an Edge profile and loading React is the expensive part
-            # of the first compact switch. Prewarm it after the full window is
-            # usable, then keep it paused and hidden until it is requested.
-            self.after(1_200, self._prewarm_compact_workspace)
         except Exception as error:
             self.mui_workspace = None
             self._set_classic_chrome_visible(True)

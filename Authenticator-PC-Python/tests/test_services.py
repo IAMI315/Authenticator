@@ -193,3 +193,24 @@ def test_group_rename_and_delete_restore_when_save_fails():
         service.delete(group.id)
     assert vault.groups[1].name == "工作"
     assert vault.entries[0].group_ids == ["default", group.id]
+
+
+def test_otp_search_matches_notes_and_code_cache_invalidates_on_mutation():
+    """验证码搜索应覆盖备注字段，且验证码缓存在密钥或参数变化后立即失效。"""
+
+    from application.search_service import SearchService
+
+    primary = make_entry("prod@example.com")
+    primary.notes = "华东生产集群主号"
+    other = make_entry("dev@example.com")
+    other.notes = "本地测试"
+
+    matched = SearchService().search([primary, other], "生产集群")
+    assert [item.id for item in matched] == [primary.id]
+
+    first_code = primary.code(1_700_000_000)
+    assert primary.code(1_700_000_005) == first_code
+    primary.secret = "GEZDGNBVGY3TQOJQ"
+    assert primary.code(1_700_000_005) != first_code
+    primary.digits = 8
+    assert len(primary.code(1_700_000_005)) == 8

@@ -40,7 +40,7 @@ from domain.validators import format_created_at, integer_value, utc_now_iso
 from infrastructure.brand_icon_cache import BrandIconCache, image_content_type
 from infrastructure.paths import resource_path
 from infrastructure.secure_storage import StorageLoadKind
-from infrastructure.service_catalog import service_metadata_by_key
+from infrastructure.service_catalog import service_metadata_by_key, service_metadata_for
 from infrastructure.ssh_sessions import SshSessionError
 from presentation.constants import APP_VERSION
 from presentation.qr_scan_flow import QrScanFlow
@@ -95,6 +95,7 @@ class MuiBridge:
         self._scan_flows: dict[bool, QrScanFlow] = {}
         self._private_key_imports: dict[str, tuple[str, str]] = {}
         self._brand_icon_cache = BrandIconCache(brand_icon_directory) if brand_icon_directory is not None else None
+        self._static_cache: dict[Path, tuple[int, bytes]] = {}
 
     @property
     def port(self) -> int:
@@ -106,7 +107,10 @@ class MuiBridge:
 
     @property
     def page_url(self) -> str:
-        return f"{self.origin}/?mode={self.page_mode}#{self.token}"
+        active = self._active_module()
+        if self.page_mode == "compact" and active == "servers":
+            active = "otp"
+        return f"{self.origin}/?mode={self.page_mode}&module={active}#{self.token}"
 
     def _create_server(self) -> ThreadingHTTPServer:
         bridge = self
@@ -174,7 +178,16 @@ class MuiBridge:
             ".woff2": "font/woff2",
         }
         try:
-            self._response(handler, HTTPStatus.OK, candidate.read_bytes(), types.get(candidate.suffix, "application/octet-stream"))
+            cache = getattr(self, "_static_cache", None)
+            mtime = candidate.stat().st_mtime_ns
+            cached = cache.get(candidate) if cache is not None else None
+            if cached is not None and cached[0] == mtime:
+                body = cached[1]
+            else:
+                body = candidate.read_bytes()
+                if cache is not None and len(cache) < 128:
+                    cache[candidate] = (mtime, body)
+            self._response(handler, HTTPStatus.OK, body, types.get(candidate.suffix, "application/octet-stream"))
         except OSError:
             self._response(handler, HTTPStatus.NOT_FOUND, b"Not found", "text/plain; charset=utf-8")
 
@@ -197,7 +210,16 @@ class MuiBridge:
                 return
         source_path = resource_path(f"assets/icons/png/providers/{service.local_icon_name}.png")
         try:
-            self._response(handler, HTTPStatus.OK, source_path.read_bytes(), "image/png")
+            cache = getattr(self, "_static_cache", None)
+            mtime = source_path.stat().st_mtime_ns
+            cached_png = cache.get(source_path) if cache is not None else None
+            if cached_png is not None and cached_png[0] == mtime:
+                body = cached_png[1]
+            else:
+                body = source_path.read_bytes()
+                if cache is not None and len(cache) < 128:
+                    cache[source_path] = (mtime, body)
+            self._response(handler, HTTPStatus.OK, body, "image/png")
         except OSError:
             self._response(handler, HTTPStatus.NOT_FOUND, b"Not found", "text/plain; charset=utf-8")
 
@@ -422,10 +444,22 @@ class MuiBridge:
             for group in groups
         ]
 
+    def _row_brand_meta(self, title: str) -> tuple[str | None, str | None]:
+        service = service_metadata_for(title)
+        if service is None:
+            return None, None
+        icon_cache = getattr(self, "_brand_icon_cache", None)
+        version = icon_cache.version(service) if icon_cache is not None else "local"
+        return service.key, f"/brand-icons/{service.key}.png?v={version}"
+
+    def _theme_mode(self) -> str:
+        mode = getattr(self.app.settings, "theme_mode", "system")
+        return mode if mode in {"system", "light", "dark"} else "system"
+
     @staticmethod
-    def _stats(module: ModuleName, model: Any) -> list[dict[str, str]]:
+    def _stats(module: ModuleName, model: Any, now: float | None = None) -> list[dict[str, str]]:
         if module == "otp":
-            stats = model.dashboard_stats(time.time())
+            stats = model.dashboard_stats(time.time() if now is None else now)
             values = (
                 ("--" if stats.locked else str(stats.total), "总账号数", "当前保险库", "blue"),
                 ("--" if stats.locked else str(stats.valid), "正常", "验证码可用", "green"),
@@ -495,6 +529,7 @@ class MuiBridge:
             "autolockMinutes": self.app.settings.autolock_minutes,
             "otpCodesVisible": self.app.settings.otp_codes_visible,
             "passwordsVisible": self.app.settings.passwords_visible,
+            "themeMode": self._theme_mode(),
             "servers": profiles,
             "terminalTabs": terminal_tabs,
         }
@@ -675,22 +710,25 @@ class MuiBridge:
                     invalid = False
                 except ValueError:
                     code, invalid = "密钥无效", True
+                brand_key, icon_url = self._row_brand_meta(entry.title)
                 rows.append(
                     {
                         "id": entry.id, "title": entry.title, "account": entry.account, "code": code,
                         "remaining": entry.remaining_seconds(now), "period": entry.period, "type": entry.type_label,
                         "createdAt": format_created_at(entry.created_at), "favorite": entry.favorite,
                         "pinned": entry.pinned, "invalid": invalid, "notes": entry.notes,
-                        "groupIds": list(entry.group_ids),
+                        "groupIds": list(entry.group_ids), "brandKey": brand_key, "iconUrl": icon_url,
                     }
                 )
         else:
             for entry in entries:
+                brand_key, icon_url = self._row_brand_meta(entry.title)
                 rows.append(
                     {
                         "id": entry.id, "title": entry.title, "username": entry.username, "notes": entry.notes,
                         "password": "••••••••••••", "url": entry.url, "createdAt": format_created_at(entry.created_at),
                         "favorite": entry.favorite, "pinned": entry.pinned, "groupIds": list(entry.group_ids),
+                        "brandKey": brand_key, "iconUrl": icon_url,
                     }
                 )
         return {
@@ -709,13 +747,14 @@ class MuiBridge:
             "hiddenColumns": self.app.settings.values.get(f"{module}_hidden_columns", []),
             "columnWidths": self.app.settings.values.get(f"{module}_column_widths", {}),
             "groups": self._groups(module),
-            "stats": self._stats(module, model),
+            "stats": self._stats(module, model, now),
             "rows": rows,
             "sort": {"field": model.sort_spec.field.value, "direction": model.sort_spec.direction.value},
             "apiEndpoint": self.app.api_endpoint,
             "autolockMinutes": self.app.settings.autolock_minutes,
             "otpCodesVisible": self.app.settings.otp_codes_visible,
             "passwordsVisible": self.app.settings.passwords_visible,
+            "themeMode": self._theme_mode(),
         }
 
     @staticmethod
@@ -812,22 +851,26 @@ class MuiBridge:
                     invalid = False
                 except ValueError:
                     code, invalid = "密钥无效", True
+                brand_key, icon_url = self._row_brand_meta(entry.title)
                 rows.append(
                     {
                         "id": entry.id, "title": entry.title, "account": entry.account, "code": code,
                         "remaining": entry.remaining_seconds(now), "period": entry.period, "type": entry.type_label,
                         "createdAt": format_created_at(entry.created_at), "favorite": entry.favorite,
-                        "pinned": entry.pinned, "invalid": invalid, "notes": entry.notes, "highlighted": entry.id in highlighted_ids,
+                        "pinned": entry.pinned, "invalid": invalid, "notes": entry.notes,
+                        "highlighted": entry.id in highlighted_ids, "brandKey": brand_key, "iconUrl": icon_url,
                     }
                 )
         elif not self.app.locked:
             for password_entry in self.app.password_service.list(query=query):
+                brand_key, icon_url = self._row_brand_meta(password_entry.title)
                 rows.append(
                     {
                         "id": password_entry.id, "title": password_entry.title, "username": password_entry.username,
-                        "password": "••••••••••••", "url": password_entry.url,
+                        "notes": password_entry.notes, "password": "••••••••••••", "url": password_entry.url,
                         "createdAt": format_created_at(password_entry.created_at),
                         "favorite": password_entry.favorite, "pinned": password_entry.pinned,
+                        "brandKey": brand_key, "iconUrl": icon_url,
                     }
                 )
         return {
@@ -850,6 +893,7 @@ class MuiBridge:
             "autolockMinutes": self.app.settings.autolock_minutes,
             "otpCodesVisible": self.app.settings.otp_codes_visible,
             "passwordsVisible": self.app.settings.passwords_visible,
+            "themeMode": self._theme_mode(),
             "compactClipboard": self.app.settings.compact_clipboard,
         }
 
@@ -1182,16 +1226,44 @@ class MuiBridge:
             return self._scan(payload)
         if action == "generate_password":
             return {"password": generate_password(PasswordGeneratorOptions())}
+        if action == "set_theme_mode":
+            mode = str(payload.get("themeMode", "system"))
+            if mode not in {"system", "light", "dark"}:
+                raise MuiBridgeError("不支持的主题模式")
+            settings = self.app.settings
+            previous_mode = getattr(settings, "theme_mode", "system")
+            settings.theme_mode = mode
+            try:
+                persist = getattr(self.app, "_persist_settings", None)
+                if callable(persist):
+                    persist()
+                else:
+                    self.app.settings_repository.save(settings)
+            except Exception:
+                settings.theme_mode = previous_mode
+                raise
+            return {"themeMode": mode}
         if action == "save_settings":
             settings = self.app.settings
-            previous = (settings.autolock_minutes, settings.otp_codes_visible, settings.passwords_visible)
+            previous = (
+                settings.autolock_minutes,
+                settings.otp_codes_visible,
+                settings.passwords_visible,
+                getattr(settings, "theme_mode", "system"),
+            )
             settings.autolock_minutes = integer_value(payload.get("autolockMinutes"), 0, 0, 1_440)
             settings.otp_codes_visible = payload.get("otpCodesVisible", previous[1]) is True
             settings.passwords_visible = payload.get("passwordsVisible", previous[2]) is True
+            if "themeMode" in payload:
+                candidate = str(payload.get("themeMode", "system"))
+                if candidate in {"system", "light", "dark"}:
+                    settings.theme_mode = candidate
             try:
                 self.app._persist_settings()
             except Exception:
-                settings.autolock_minutes, settings.otp_codes_visible, settings.passwords_visible = previous
+                settings.autolock_minutes, settings.otp_codes_visible, settings.passwords_visible = previous[:3]
+                if "themeMode" in payload:
+                    settings.theme_mode = previous[3]
                 raise
             return {"message": "设置已保存"}
         if action == "set_compact_clipboard":

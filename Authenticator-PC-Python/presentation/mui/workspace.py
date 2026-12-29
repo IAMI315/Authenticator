@@ -22,8 +22,9 @@ class MuiWorkspace(tk.Frame):
         self._closed = False
         # Full and compact windows can coexist briefly while Tk switches
         # modes. Separate browser profiles prevent WebView2 lock contention.
+        # Retain Chromium's Code Cache / GPUCache across launches for fast
+        # warm startups; localStorage/sessionStorage are disabled in WebView2.
         self.runtime_directory = (app.data_directory / "mui-runtime" / mode).resolve()
-        self._clear_runtime()
         self.runtime_directory.mkdir(parents=True, exist_ok=True)
         static_directory = resource_path("frontend/dist")
         if not static_directory.is_dir() or not (static_directory / "index.html").is_file():
@@ -44,7 +45,6 @@ class MuiWorkspace(tk.Frame):
             self.host.navigate(self.bridge.page_url)
         except Exception:
             self.bridge.close()
-            self._clear_runtime()
             raise
 
     @property
@@ -88,16 +88,16 @@ class MuiWorkspace(tk.Frame):
         except tk.TclError:
             pass
         self.bridge.close()
-        self._clear_runtime()
+        self._clear_transient_storage()
 
-    def _clear_runtime(self) -> None:
-        """Remove only the application-owned transient renderer profile."""
+    def _clear_transient_storage(self) -> None:
+        """Clear transient WebView2 session/network state while preserving Code Cache."""
 
-        try:
-            if self.runtime_directory.is_dir():
-                shutil.rmtree(self.runtime_directory)
-        except OSError:
-            # WebView2 may still be relinquishing its own profile handles. Do
-            # not sleep on Tk's event thread: the next startup clears this
-            # application-owned transient directory before it is reused.
-            pass
+        default_profile = self.runtime_directory / "EBWebView" / "Default"
+        for name in ("Session Storage", "Local Storage", "IndexedDB", "Network"):
+            target = default_profile / name
+            try:
+                if target.is_dir():
+                    shutil.rmtree(target)
+            except OSError:
+                pass

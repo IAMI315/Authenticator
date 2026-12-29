@@ -2,6 +2,7 @@ package com.authenticatordesktop.mobile
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -11,15 +12,15 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+@Immutable
 data class AppState(
     val loading: Boolean = true,
     val setupRequired: Boolean = false,
@@ -52,6 +53,18 @@ sealed interface AppEvent {
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val gateway = PythonGateway(application)
     private val preferences = application.getSharedPreferences("mobile-settings", Context.MODE_PRIVATE)
+    private val _themeMode = MutableStateFlow(
+        AppThemeMode.fromValue(preferences.getString("theme_mode", null)),
+    )
+    val themeMode = _themeMode.asStateFlow()
+
+    /**
+     * Separate high-frequency dynamic OTP values from [state] so TOTP rollovers
+     * recompose only the OTP digit/countdown components instead of the entire app tree.
+     */
+    private val _otpDynamicValues = MutableStateFlow<Map<String, OtpDynamicValue>>(emptyMap())
+    val otpDynamicValues = _otpDynamicValues.asStateFlow()
+
     private val _state = MutableStateFlow(
         AppState(
             accountSort = AccountSortPreference(
@@ -74,6 +87,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var ticker: Job? = null
     private var searchRefresh: Job? = null
     private var backgroundAt = 0L
+    private var otpTabActive = true
 
     init {
         viewModelScope.launch {
@@ -86,16 +100,71 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         startup()
     }
 
+    fun setThemeMode(mode: AppThemeMode) {
+        preferences.edit().putString("theme_mode", mode.value).apply()
+        _themeMode.value = mode
+    }
+
+    fun cycleThemeMode() {
+        val next = when (_themeMode.value) {
+            AppThemeMode.SYSTEM -> AppThemeMode.LIGHT
+            AppThemeMode.LIGHT -> AppThemeMode.DARK
+            AppThemeMode.DARK -> AppThemeMode.SYSTEM
+        }
+        setThemeMode(next)
+    }
+
+    /** Pause Chaquopy OTP boundary checks when viewing Passwords, Servers, or Settings. */
+    fun setOtpTabActive(active: Boolean) {
+        if (otpTabActive == active) return
+        otpTabActive = active
+        if (!active) {
+            ticker?.cancel()
+        } else if (!_state.value.locked) {
+            viewModelScope.launch {
+                runBusy { refreshDynamicOtpValues() }
+                startBoundaryTicker()
+            }
+        }
+    }
+
     private fun startup() = viewModelScope.launch {
         runBusy {
-            val result = JSONObject(invokeGateway { gateway.startup() })
-            val setup = result.optString("status") == "needs_setup"
-            _state.value = _state.value.copy(
-                loading = false,
-                setupRequired = setup,
-                locked = !result.optBoolean("unlocked"),
+            val current = _state.value
+            val result = JSONObject(
+                invokeGateway {
+                    gateway.startupWithSnapshot(
+                        current.accountSort,
+                        current.passwordSort,
+                        current.accountShowPinned,
+                        current.passwordShowPinned,
+                    )
+                },
             )
-            if (result.optBoolean("unlocked")) refreshNow()
+            val setup = result.optString("status") == "needs_setup"
+            val unlocked = result.optBoolean("unlocked")
+            if (unlocked && result.has("snapshot")) {
+                val snapshot = parseSnapshot(result.getJSONObject("snapshot").toString())
+                _otpDynamicValues.value = snapshot.accounts.associate { account ->
+                    account.id to OtpDynamicValue(account.code, account.remaining, "")
+                }
+                _state.value = _state.value.copy(
+                    loading = false,
+                    setupRequired = false,
+                    locked = false,
+                    snapshot = snapshot,
+                )
+                if (otpTabActive && (ticker == null || ticker?.isActive != true)) {
+                    startBoundaryTicker()
+                }
+            } else {
+                _state.value = _state.value.copy(
+                    loading = false,
+                    setupRequired = setup,
+                    locked = !unlocked,
+                )
+                if (unlocked) refreshNow()
+            }
         }
     }
 
@@ -120,6 +189,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             invokeGateway { gateway.lock() }
             ticker?.cancel()
             searchRefresh?.cancel()
+            _otpDynamicValues.value = emptyMap()
             _state.value = _state.value.copy(
                 locked = true,
                 snapshot = VaultSnapshot(),
@@ -139,19 +209,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(accountQuery = value, selectedAccountIds = emptySet())
         scheduleSearchRefresh()
     }
+
     fun setPasswordQuery(value: String) {
         _state.value = _state.value.copy(passwordQuery = value, selectedPasswordIds = emptySet())
         scheduleSearchRefresh()
     }
-    fun setAccountGroup(value: String) { _state.value = _state.value.copy(accountGroup = value, selectedAccountIds = emptySet()); refresh() }
-    fun setPasswordGroup(value: String) { _state.value = _state.value.copy(passwordGroup = value, selectedPasswordIds = emptySet()); refresh() }
-    fun setAccountFavoriteOnly(value: Boolean) { _state.value = _state.value.copy(accountFavoriteOnly = value, selectedAccountIds = emptySet()); refresh() }
-    fun setPasswordFavoriteOnly(value: Boolean) { _state.value = _state.value.copy(passwordFavoriteOnly = value, selectedPasswordIds = emptySet()); refresh() }
+
+    fun setAccountGroup(value: String) {
+        _state.value = _state.value.copy(accountGroup = value, selectedAccountIds = emptySet())
+        refresh()
+    }
+
+    fun setPasswordGroup(value: String) {
+        _state.value = _state.value.copy(passwordGroup = value, selectedPasswordIds = emptySet())
+        refresh()
+    }
+
+    fun setAccountFavoriteOnly(value: Boolean) {
+        _state.value = _state.value.copy(accountFavoriteOnly = value, selectedAccountIds = emptySet())
+        refresh()
+    }
+
+    fun setPasswordFavoriteOnly(value: Boolean) {
+        _state.value = _state.value.copy(passwordFavoriteOnly = value, selectedPasswordIds = emptySet())
+        refresh()
+    }
+
     fun setAccountShowPinned(value: Boolean) {
         preferences.edit().putBoolean("account_show_pinned", value).apply()
         _state.value = _state.value.copy(accountShowPinned = value, selectedAccountIds = emptySet())
         refresh()
     }
+
     fun setAccountProvider(key: String) {
         val state = _state.value
         val nextKey = if (!state.accountOtherProvidersOnly && state.accountProviderKey == key) "" else key
@@ -162,6 +251,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
         refresh()
     }
+
     fun setOtherAccountProvidersOnly() {
         val state = _state.value
         _state.value = state.copy(
@@ -171,6 +261,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
         refresh()
     }
+
     fun setPasswordShowPinned(value: Boolean) {
         preferences.edit().putBoolean("password_show_pinned", value).apply()
         _state.value = _state.value.copy(passwordShowPinned = value, selectedPasswordIds = emptySet())
@@ -180,7 +271,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun scheduleSearchRefresh() {
         searchRefresh?.cancel()
         searchRefresh = viewModelScope.launch {
-            delay(220)
+            delay(180)
             runBusy { refreshNow() }
         }
     }
@@ -204,13 +295,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             resolvedState = resolvedState.copy(accountOtherProvidersOnly = false)
             snapshot = loadSnapshot(resolvedState)
         }
+        _otpDynamicValues.value = snapshot.accounts.associate { account ->
+            account.id to OtpDynamicValue(account.code, account.remaining, "")
+        }
         _state.value = resolvedState.copy(
             loading = false,
             locked = false,
             setupRequired = false,
             snapshot = snapshot,
         )
-        if (ticker == null || ticker?.isActive != true) startTicker()
+        if (otpTabActive && (ticker == null || ticker?.isActive != true)) {
+            startBoundaryTicker()
+        }
     }
 
     private suspend fun loadSnapshot(state: AppState): VaultSnapshot = parseSnapshot(
@@ -232,13 +328,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         },
     )
 
-    private fun startTicker() {
+    /**
+     * Sleep directly until the next TOTP period boundary rolls over rather than
+     * crossing Chaquopy JNI every second. Compose renders smooth countdown rings
+     * locally from wall-clock time between boundaries.
+     */
+    private fun startBoundaryTicker() {
         ticker?.cancel()
         ticker = viewModelScope.launch {
-            delay((1_000L - System.currentTimeMillis() % 1_000L).coerceAtLeast(1L))
             while (isActive) {
-                runBusy { refreshDynamicOtpValues() }
-                delay(1_000)
+                if (_state.value.locked || !otpTabActive) break
+                val periods = _state.value.snapshot.accounts
+                    .mapNotNull { if (it.remaining != null && it.period > 0) it.period else null }
+                    .toSet()
+                if (periods.isEmpty()) {
+                    delay(5_000L)
+                    continue
+                }
+                val nowMs = System.currentTimeMillis()
+                val nextDelayMs = periods.minOf { period ->
+                    val periodMs = period * 1_000L
+                    periodMs - (nowMs % periodMs)
+                }.coerceAtLeast(150L) + 60L
+                delay(nextDelayMs)
+                if (isActive && !_state.value.locked && otpTabActive) {
+                    runBusy { refreshDynamicOtpValues() }
+                }
             }
         }
     }
@@ -248,9 +363,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val (locked, values) = parseOtpDynamicValues(invokeGateway { gateway.otpDynamicValues() })
         if (locked) {
             ticker?.cancel()
+            _otpDynamicValues.value = emptyMap()
             _state.value = _state.value.copy(locked = true, snapshot = VaultSnapshot())
         } else if (values.isNotEmpty()) {
-            _state.value = _state.value.copy(snapshot = _state.value.snapshot.withOtpDynamicValues(values))
+            _otpDynamicValues.value = values
         }
     }
 
@@ -259,17 +375,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             invokeGateway(action)
             _state.value = _state.value.copy(locked = false, setupRequired = false)
             refreshNow()
-            _events.emit(AppEvent.Message(message))
+            if (message.isNotEmpty()) _events.emit(AppEvent.Message(message))
         }
     }
 
     fun createAccount(data: JSONObject) = mutate("账号已添加") { gateway.createAccount(data.toString()) }
     fun updateAccount(data: JSONObject) = mutate("账号已更新") { gateway.updateAccount(data.toString()) }
     fun deleteAccount(id: String) = mutate("账号已删除") { gateway.deleteAccounts(JSONArray().put(id).toString()) }
-    fun toggleAccountPinned(id: String) = mutate("置顶状态已更新") { gateway.toggleAccountPinned(id) }
-    fun setAccountFavorite(id: String, value: Boolean) = mutate("收藏状态已更新") {
-        gateway.setAccountFavorite(JSONArray().put(id).toString(), value)
+
+    fun toggleAccountPinned(id: String) {
+        // Optimistic immediate UI update
+        _state.value = _state.value.copy(
+            snapshot = _state.value.snapshot.copy(
+                accounts = _state.value.snapshot.accounts.map {
+                    if (it.id == id) it.copy(pinned = !it.pinned) else it
+                },
+            ),
+        )
+        mutate("置顶状态已更新") { gateway.toggleAccountPinned(id) }
     }
+
+    fun setAccountFavorite(id: String, value: Boolean) {
+        _state.value = _state.value.copy(
+            snapshot = _state.value.snapshot.copy(
+                accounts = _state.value.snapshot.accounts.map {
+                    if (it.id == id) it.copy(favorite = value) else it
+                },
+            ),
+        )
+        mutate("收藏状态已更新") { gateway.setAccountFavorite(JSONArray().put(id).toString(), value) }
+    }
+
     fun incrementHotp(id: String) = mutate("已生成下一个 HOTP") { gateway.incrementHotp(id) }
     fun createGroup(name: String) = mutate("分组已创建") { gateway.createGroup(name) }
     fun renameGroup(id: String, name: String) = mutate("分组已重命名") { gateway.renameGroup(id, name) }
@@ -281,11 +417,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun createPassword(data: JSONObject) = mutate("密码记录已添加") { gateway.createPassword(data.toString()) }
     fun updatePassword(id: String, data: JSONObject) = mutate("密码记录已更新") { gateway.updatePassword(id, data.toString()) }
     fun deletePassword(id: String) = mutate("密码记录已删除") { gateway.deletePasswords(JSONArray().put(id).toString()) }
-    fun togglePasswordPinned(item: PasswordRow) = mutate("置顶状态已更新") {
-        gateway.setPasswordPinned(JSONArray().put(item.id).toString(), !item.pinned)
+
+    fun togglePasswordPinned(item: PasswordRow) {
+        _state.value = _state.value.copy(
+            snapshot = _state.value.snapshot.copy(
+                passwords = _state.value.snapshot.passwords.map {
+                    if (it.id == item.id) it.copy(pinned = !it.pinned) else it
+                },
+            ),
+        )
+        mutate("置顶状态已更新") {
+            gateway.setPasswordPinned(JSONArray().put(item.id).toString(), !item.pinned)
+        }
     }
-    fun setPasswordFavorite(item: PasswordRow, value: Boolean) = mutate("收藏状态已更新") {
-        gateway.setPasswordFavorite(JSONArray().put(item.id).toString(), value)
+
+    fun setPasswordFavorite(item: PasswordRow, value: Boolean) {
+        _state.value = _state.value.copy(
+            snapshot = _state.value.snapshot.copy(
+                passwords = _state.value.snapshot.passwords.map {
+                    if (it.id == item.id) it.copy(favorite = value) else it
+                },
+            ),
+        )
+        mutate("收藏状态已更新") {
+            gateway.setPasswordFavorite(JSONArray().put(item.id).toString(), value)
+        }
     }
 
     fun toggleAccountSelection(id: String) {
@@ -355,6 +511,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val ids = JSONArray(_state.value.selectedPasswordIds.toList()).toString()
         gateway.assignPasswordGroups(ids, JSONObject(changes).toString()).also { clearSelections() }
     }
+
     fun createPasswordGroup(name: String) = mutate("密码分组已创建") { gateway.createPasswordGroup(name) }
     fun renamePasswordGroup(id: String, name: String) = mutate("密码分组已重命名") { gateway.renamePasswordGroup(id, name) }
     fun deletePasswordGroup(id: String) = mutate("密码分组已删除") { gateway.deletePasswordGroup(id) }
@@ -405,8 +562,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendTerminalInput(sessionId: String, input: String) {
-        // Escape, Tab and other terminal control characters are meaningful even though
-        // String.isBlank() considers some of them to be whitespace.
         if (input.isEmpty()) return
         try {
             sshSessions.write(sessionId, input)
@@ -482,8 +637,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun generatePassword(options: JSONObject, callback: (String) -> Unit) = viewModelScope.launch {
-        try { callback(invokeGateway { gateway.generatePassword(options.toString()) }) }
-        catch (error: Exception) { _events.emit(AppEvent.Error(error.message ?: "无法生成密码")) }
+        try {
+            callback(invokeGateway { gateway.generatePassword(options.toString()) })
+        } catch (error: Exception) {
+            _events.emit(AppEvent.Error(error.message ?: "无法生成密码"))
+        }
     }
 
     fun processQrPayload(uri: String, callback: (JSONObject?) -> Unit) = viewModelScope.launch {
@@ -513,8 +671,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val ids = JSONArray(accountIds.toList()).toString()
             callback(invokeGateway { gateway.exportBackup(encrypted, if (accountIds.isEmpty()) "" else ids) })
+        } catch (error: Exception) {
+            _events.emit(AppEvent.Error(error.cause?.message ?: "导出失败"))
         }
-        catch (error: Exception) { _events.emit(AppEvent.Error(error.cause?.message ?: "导出失败")) }
     }
 
     fun exportGoogleAuthenticator(accountIds: Set<String> = emptySet(), callback: (JSONObject) -> Unit) = viewModelScope.launch {
@@ -577,7 +736,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             lock("保险库已自动锁定")
         } else {
             _state.value = _state.value.copy(privacyShield = false)
-            if (!_state.value.locked) startTicker()
+            if (!_state.value.locked && otpTabActive) {
+                viewModelScope.launch {
+                    runBusy { refreshDynamicOtpValues() }
+                    startBoundaryTicker()
+                }
+            }
         }
     }
 

@@ -36,10 +36,21 @@ def filter_entries(
 
         return normalise_search_text(entry.issuer)
 
-    def searchable_text(entry: OTPEntry) -> str:
-        """拼接可参与全文匹配的账号、服务、类型显示和值。"""
+    def notes_text(entry: OTPEntry) -> str:
+        """返回备注的搜索规范化文本。"""
 
-        return " ".join((service_text(entry), account_text(entry), normalise_search_text(entry.type_label), normalise_search_text(entry.otp_type)))
+        return normalise_search_text(entry.notes)
+
+    def searchable_text(entry: OTPEntry) -> str:
+        """拼接可参与全文匹配的账号、服务、备注、类型显示和值。"""
+
+        return " ".join((
+            service_text(entry),
+            account_text(entry),
+            notes_text(entry),
+            normalise_search_text(entry.type_label),
+            normalise_search_text(entry.otp_type),
+        ))
 
     # 空查询仍需要确定性排序，置顶账号优先、其余账号按创建时间倒序。
     if not terms and sort_spec is None:
@@ -66,7 +77,9 @@ def filter_entries(
             return 4
         if all(term in service for term in terms):
             return 5
-        return 6
+        if all(term in notes_text(entry) for term in terms):
+            return 6
+        return 7
 
     return sorted(
         matched,

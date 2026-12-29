@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -116,6 +117,10 @@ class OTPEntry:
     group_ids: list[str] = field(default_factory=lambda: [DEFAULT_GROUP_ID])
     favorite: bool = False
     notes: str = ""
+    _secret_cache_key: tuple[str, str] | None = field(default=None, init=False, repr=False, compare=False)
+    _secret_cache_bytes: bytes | None = field(default=None, init=False, repr=False, compare=False)
+    _code_cache_key: tuple[Any, ...] | None = field(default=None, init=False, repr=False, compare=False)
+    _code_cache_value: str | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def title(self) -> str:
@@ -157,25 +162,61 @@ class OTPEntry:
     def secret_bytes(self) -> bytes:
         """按 ``secret_encoding`` 解码密钥为字节；非法 Base32/十六进制会抛错。"""
 
+        cache_key = (self.secret, self.secret_encoding)
+        if self._secret_cache_key == cache_key and self._secret_cache_bytes is not None:
+            return self._secret_cache_bytes
         value = clean_secret(self.secret)
         try:
             if self.secret_encoding == "hex":
                 if len(value) % 2:
                     value = "0" + value
-                return bytes.fromhex(value)
-            padding = "=" * (-len(value) % 8)
-            return base64.b32decode((value.upper() + padding).encode("ascii"), casefold=True)
+                decoded = bytes.fromhex(value)
+            else:
+                padding = "=" * (-len(value) % 8)
+                decoded = base64.b32decode((value.upper() + padding).encode("ascii"), casefold=True)
         except (ValueError, binascii.Error, UnicodeEncodeError) as error:
+            self._secret_cache_key = None
+            self._secret_cache_bytes = None
             raise ValueError("密钥不是有效的 Base32 或十六进制数据") from error
+        self._secret_cache_key = cache_key
+        self._secret_cache_bytes = decoded
+        return decoded
 
     def code(self, now: float | None = None) -> str:
         """生成当前验证码；``now`` 为可选 Unix 秒时间，便于测试和倒计时刷新。"""
 
+        current_time = time.time() if now is None else now
+        if self.period >= 1 and self.counter >= 0:
+            step = self.counter if self.otp_type == "hotp" else int(current_time) // self.period
+            code_key = (
+                self.otp_type,
+                self.secret,
+                self.secret_encoding,
+                self.period,
+                self.digits,
+                self.algorithm,
+                step,
+            )
+            if self._code_cache_key == code_key and self._code_cache_value is not None:
+                return self._code_cache_value
         self.validate()
-        return generate_code(
-            self.secret_bytes(), self.otp_type, self.counter, self.period,
-            self.digits, self.algorithm, now, STEAM_ALPHABET,
+        step = self.counter if self.otp_type == "hotp" else int(current_time) // self.period
+        code_key = (
+            self.otp_type,
+            self.secret,
+            self.secret_encoding,
+            self.period,
+            self.digits,
+            self.algorithm,
+            step,
         )
+        result = generate_code(
+            self.secret_bytes(), self.otp_type, self.counter, self.period,
+            self.digits, self.algorithm, current_time, STEAM_ALPHABET,
+        )
+        self._code_cache_key = code_key
+        self._code_cache_value = result
+        return result
 
     def remaining_seconds(self, now: float | None = None) -> int | None:
         """返回 TOTP 等待秒数；HOTP 没有自然过期时间，返回 ``None``。"""

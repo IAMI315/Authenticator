@@ -1,5 +1,6 @@
 export type ModuleName = "otp" | "passwords" | "servers";
 export type SortDirection = "ascending" | "descending";
+export type ThemeMode = "system" | "light" | "dark";
 
 export interface NavigationItem {
   id: string;
@@ -37,6 +38,8 @@ export interface RecordRow {
   notes?: string;
   invalid?: boolean;
   highlighted?: boolean;
+  brandKey?: string | null;
+  iconUrl?: string | null;
 }
 
 export interface Group {
@@ -74,6 +77,7 @@ export interface Snapshot {
   autolockMinutes: number;
   otpCodesVisible: boolean;
   passwordsVisible: boolean;
+  themeMode?: ThemeMode;
   compactClipboard?: string;
   servers?: ServerProfile[];
   terminalTabs?: ServerTerminalTab[];

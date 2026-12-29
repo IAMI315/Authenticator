@@ -5,14 +5,36 @@ import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 
 class PythonGateway(context: Context) {
-    private val facade: PyObject = Python.getInstance()
-        .getModule("mobile_facade")
-        .callAttr("create_facade", context.filesDir.absolutePath, AndroidKeyProtector(context))
+    private val appContext = context.applicationContext
+
+    /**
+     * Initialize Chaquopy and import Python modules lazily on the first IO
+     * call instead of blocking MainActivity's UI thread during ViewModel creation.
+     */
+    private val facade: PyObject by lazy {
+        Python.getInstance()
+            .getModule("mobile_facade")
+            .callAttr("create_facade", appContext.filesDir.absolutePath, AndroidKeyProtector(appContext))
+    }
 
     private fun call(name: String, vararg args: Any?): String =
         facade.callAttr(name, *args).toString()
 
     fun startup() = call("startup")
+    fun startupWithSnapshot(
+        accountSort: AccountSortPreference,
+        passwordSort: PasswordSortPreference,
+        accountShowPinned: Boolean,
+        passwordShowPinned: Boolean,
+    ) = call(
+        "startup_with_snapshot",
+        accountSort.sortField.value,
+        accountSort.direction.value,
+        passwordSort.sortField.value,
+        passwordSort.direction.value,
+        accountShowPinned,
+        passwordShowPinned,
+    )
     fun initialize(password: String) = call("initialize", password)
     fun unlock(password: String) = call("unlock", password)
     fun lock() = call("lock")

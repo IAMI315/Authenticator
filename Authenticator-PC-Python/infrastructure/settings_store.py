@@ -25,6 +25,7 @@ RECORD_COLUMNS = {
 OTP_SORT_FIELDS = frozenset({"service", "account", "type", "created"})
 PASSWORD_SORT_FIELDS = frozenset({"name", "username", "url", "created"})
 SORT_DIRECTIONS = frozenset({"ascending", "descending"})
+THEME_MODES = frozenset({"system", "light", "dark"})
 
 
 def _allowed_value(value: Any, allowed: frozenset[str], default: str) -> str:
@@ -77,6 +78,7 @@ class SettingsStore:
             "password_show_pinned": True,
             "otp_codes_visible": True,
             "passwords_visible": True,
+            "theme_mode": "system",
         }
 
     def load(self) -> None:
@@ -112,6 +114,7 @@ class SettingsStore:
                 self.values["password_show_pinned"] = data.get("password_show_pinned", True) is not False
                 self.values["otp_codes_visible"] = data.get("otp_codes_visible", True) is not False
                 self.values["passwords_visible"] = data.get("passwords_visible", True) is not False
+                self.values["theme_mode"] = _allowed_value(data.get("theme_mode"), THEME_MODES, "system")
                 for module in RECORD_COLUMNS:
                     self.set_columns(module, data.get(f"{module}_hidden_columns", []), data.get(f"{module}_column_widths", {}))
                 compact_clipboard = data.get("compact_clipboard", "")
@@ -274,6 +277,16 @@ class SettingsStore:
     @passwords_visible.setter
     def passwords_visible(self, enabled: bool) -> None:
         self.values["passwords_visible"] = bool(enabled)
+
+    @property
+    def theme_mode(self) -> str:
+        """返回界面主题模式：system / light / dark。"""
+
+        return _allowed_value(self.values.get("theme_mode"), THEME_MODES, "system")
+
+    @theme_mode.setter
+    def theme_mode(self, mode: str) -> None:
+        self.values["theme_mode"] = _allowed_value(mode, THEME_MODES, "system")
 
     @property
     def compact_clipboard(self) -> str:

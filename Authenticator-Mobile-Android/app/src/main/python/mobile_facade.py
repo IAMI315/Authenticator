@@ -8,14 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from application.account_service import AccountService
-from application.backup_service import BackupService
 from application.group_service import GroupService, updated_memberships
-from application.import_export import (
-    BackupPasswordRequiredError,
-    parse_import_text,
-    parse_qr_content,
-)
-from application.import_service import ImportService
 from application.password_commands import CreatePasswordCommand, UpdatePasswordCommand
 from application.password_group_service import PasswordGroupService
 from application.password_search_service import PasswordSearchService
@@ -30,7 +23,6 @@ from application.server_service import ServerService
 from application.sorting import parse_otp_sort, parse_password_sort
 from application.storage_service import StorageService
 from domain.entities import DEFAULT_GROUP_ID, DEFAULT_GROUP_NAME, OTPEntry
-from domain.google_authenticator import export_google_authenticator_migration
 from domain.passwords import (
     PASSWORD_DEFAULT_GROUP_ID,
     PasswordGeneratorOptions,
@@ -38,7 +30,6 @@ from domain.passwords import (
 )
 from domain.servers import ServerAuthKind, ServerProfile, TrustedHostKey
 from domain.validators import utc_now_iso
-from infrastructure.backup_codec import BackupCodec
 from infrastructure.vault_repository import JsonVaultRepository
 from infrastructure.vault_store import Vault
 
@@ -103,17 +94,35 @@ class MobileFacade:
         self.password_search = PasswordSearchService()
         self.passwords = PasswordService(self.vault, self._save, self.password_search)
         self.password_groups = PasswordGroupService(self.vault, self._save)
+        self._protector = protector
         self.servers = ServerService(self.vault, self._save)
-        self.importer = ImportService(self.vault, self._save, utc_now_iso)
+        self._importer: Any = None
         self.backup_files = MemoryBackupStore()
-        self.backup = BackupService(
-            BackupCodec(protector),
-            self.backup_files,
-            self.repository.store,
-            utc_now_iso,
-        )
+        self._backup: Any = None
         self._loaded = False
         self._locked = True
+
+    @property
+    def importer(self) -> Any:
+        if self._importer is None:
+            from application.import_service import ImportService
+
+            self._importer = ImportService(self.vault, self._save, utc_now_iso)
+        return self._importer
+
+    @property
+    def backup(self) -> Any:
+        if self._backup is None:
+            from application.backup_service import BackupService
+            from infrastructure.backup_codec import BackupCodec
+
+            self._backup = BackupService(
+                BackupCodec(self._protector),
+                self.backup_files,
+                self.repository.store,
+                utc_now_iso,
+            )
+        return self._backup
 
     def _save(self) -> None:
         self.repository.save(self.vault)
@@ -123,6 +132,32 @@ class MobileFacade:
         self._loaded = True
         self._locked = not result.unlocked
         return _json({"status": result.kind.value, "unlocked": result.unlocked})
+
+    def startup_with_snapshot(
+        self,
+        account_sort_field: str = "created",
+        account_sort_direction: str = "descending",
+        password_sort_field: str = "created",
+        password_sort_direction: str = "descending",
+        account_show_pinned: bool = True,
+        password_show_pinned: bool = True,
+    ) -> str:
+        """Load vault and include initial snapshot in one JNI call when auto-unlocked."""
+
+        result = self.storage.load()
+        self._loaded = True
+        self._locked = not result.unlocked
+        payload: dict[str, Any] = {"status": result.kind.value, "unlocked": result.unlocked}
+        if result.unlocked:
+            payload["snapshot"] = self._snapshot_dict(
+                account_sort_field=account_sort_field,
+                account_sort_direction=account_sort_direction,
+                password_sort_field=password_sort_field,
+                password_sort_direction=password_sort_direction,
+                account_show_pinned=account_show_pinned,
+                password_show_pinned=password_show_pinned,
+            )
+        return _json(payload)
 
     def initialize(self, passphrase: str) -> str:
         self.storage.initialize(passphrase)
@@ -161,8 +196,46 @@ class MobileFacade:
         account_provider_key: str = "",
         account_other_providers_only: bool = False,
     ) -> str:
+        return _json(
+            self._snapshot_dict(
+                account_query=account_query,
+                password_query=password_query,
+                account_group_id=account_group_id,
+                password_group_id=password_group_id,
+                pinned_only=pinned_only,
+                account_sort_field=account_sort_field,
+                account_sort_direction=account_sort_direction,
+                password_sort_field=password_sort_field,
+                password_sort_direction=password_sort_direction,
+                account_favorite_only=account_favorite_only,
+                password_favorite_only=password_favorite_only,
+                account_show_pinned=account_show_pinned,
+                password_show_pinned=password_show_pinned,
+                account_provider_key=account_provider_key,
+                account_other_providers_only=account_other_providers_only,
+            )
+        )
+
+    def _snapshot_dict(
+        self,
+        account_query: str = "",
+        password_query: str = "",
+        account_group_id: str = "",
+        password_group_id: str = "",
+        pinned_only: bool = False,
+        account_sort_field: str = "created",
+        account_sort_direction: str = "descending",
+        password_sort_field: str = "created",
+        password_sort_direction: str = "descending",
+        account_favorite_only: bool = False,
+        password_favorite_only: bool = False,
+        account_show_pinned: bool = True,
+        password_show_pinned: bool = True,
+        account_provider_key: str = "",
+        account_other_providers_only: bool = False,
+    ) -> dict[str, Any]:
         if self._locked:
-            return _json({"locked": True, "accounts": [], "passwords": []})
+            return {"locked": True, "accounts": [], "passwords": []}
         entries = list(self.vault.entries)
         provider_catalog = build_provider_filter_catalog(entries, lambda entry: entry.title)
         if account_group_id:
@@ -203,21 +276,19 @@ class MobileFacade:
             password_entries = [entry for entry in password_entries if entry.favorite]
         if not password_show_pinned:
             password_entries = [entry for entry in password_entries if not entry.pinned]
-        return _json(
-            {
-                "locked": False,
-                "accounts": [self._account_row(entry) for entry in entries],
-                "groups": [group.to_dict() for group in self.vault.groups],
-                "account_providers": [
-                    {"key": provider.key, "label": provider.label, "count": provider.count}
-                    for provider in provider_catalog.providers
-                ],
-                "other_provider_count": provider_catalog.other_count,
-                "passwords": [self._password_row(entry) for entry in password_entries],
-                "password_groups": [group.to_dict() for group in self.vault.password_groups],
-                "servers": [self._server_row(profile) for profile in self.servers.list()],
-            }
-        )
+        return {
+            "locked": False,
+            "accounts": [self._account_row(entry) for entry in entries],
+            "groups": [group.to_dict() for group in self.vault.groups],
+            "account_providers": [
+                {"key": provider.key, "label": provider.label, "count": provider.count}
+                for provider in provider_catalog.providers
+            ],
+            "other_provider_count": provider_catalog.other_count,
+            "passwords": [self._password_row(entry) for entry in password_entries],
+            "password_groups": [group.to_dict() for group in self.vault.password_groups],
+            "servers": [self._server_row(profile) for profile in self.servers.list()],
+        }
 
     @staticmethod
     def _account_row(entry: OTPEntry) -> dict[str, Any]:
@@ -411,6 +482,8 @@ class MobileFacade:
     def process_qr_payload(self, uri: str) -> str:
         """Preview one OTP account or atomically import a Google migration batch."""
 
+        from application.import_export import parse_qr_content
+
         payload = parse_qr_content(uri)
         if payload.source == "otpauth":
             return _json({"kind": "single", "entry": payload.bundle.otp_entries[0].to_dict()})
@@ -574,6 +647,8 @@ class MobileFacade:
     def export_google_authenticator(self, raw_account_ids: str = "") -> str:
         """Return Google-compatible migration QR payloads without writing plaintext files."""
 
+        from domain.google_authenticator import export_google_authenticator_migration
+
         selected = self._selected_entries(raw_account_ids)
         exported = export_google_authenticator_migration(
             list(self.vault.entries) if selected is None else selected,
@@ -587,6 +662,8 @@ class MobileFacade:
         )
 
     def import_backup(self, content: str, passphrase: str = "") -> str:
+        from application.import_export import BackupPasswordRequiredError, parse_import_text
+
         try:
             document = json.loads(content)
         except json.JSONDecodeError:

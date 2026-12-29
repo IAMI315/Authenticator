@@ -1,6 +1,7 @@
 package com.authenticatordesktop.mobile
 
 import android.util.Base64
+import androidx.compose.runtime.Immutable
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
@@ -12,6 +13,8 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,9 +22,12 @@ import org.json.JSONObject
 
 private const val SSH_CONNECT_TIMEOUT_MILLIS = 15_000
 private const val HOST_KEY_DECISION_TIMEOUT_SECONDS = 120L
-private const val MAX_TERMINAL_OUTPUT_CHARS = 100_000
+private const val MAX_TERMINAL_LINES = 1_500
+private const val MAX_LINE_CHARS = 4_096
+private const val OUTPUT_COALESCE_MILLIS = 40L
 private const val MAX_SESSIONS = 8
 
+@Immutable
 data class AndroidTrustedHostKey(
     val algorithm: String,
     val keyData: String,
@@ -68,12 +74,14 @@ data class AndroidServerConnection(
     }
 }
 
+@Immutable
 data class AndroidHostKeyPrompt(
     val algorithm: String,
     val keyData: String,
     val fingerprint: String,
 )
 
+@Immutable
 data class AndroidTerminalSession(
     val id: String,
     val profileId: String,
@@ -82,10 +90,13 @@ data class AndroidTerminalSession(
     val port: Int,
     val username: String,
     val status: String = "connecting",
-    val output: String = "正在连接服务器...\n",
+    val lines: List<String> = listOf("正在连接服务器..."),
+    val revision: Long = 0L,
     val error: String = "",
     val hostKeyPrompt: AndroidHostKeyPrompt? = null,
-)
+) {
+    val output: String get() = lines.joinToString("\n")
+}
 
 internal class ProfileHostKeyRepository(
     private val trustedHostKey: AndroidTrustedHostKey?,
@@ -105,8 +116,68 @@ internal class ProfileHostKeyRepository(
     override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
     override fun getKnownHostsRepositoryID(): String = "authenticator-mobile"
     override fun getHostKey(): Array<HostKey> = emptyArray()
-    // JSch invokes this lookup with a null type while constructing a session.
     override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
+}
+
+/**
+ * Append streamed terminal chunks into a bounded line ring-buffer, handling
+ * `\r\n`, `\n`, standalone `\r` overwrites, and backspace `\b` cleanly without
+ * O(N) full-buffer string copies.
+ */
+internal class TerminalLineBuffer(private val maxLines: Int = MAX_TERMINAL_LINES) {
+    private val lines = ArrayDeque<StringBuilder>(64).apply { addLast(StringBuilder("正在连接服务器...")) }
+    private var startedOutput = false
+
+    fun append(chunk: String) {
+        if (chunk.isEmpty()) return
+        if (!startedOutput) {
+            startedOutput = true
+            lines.clear()
+            lines.addLast(StringBuilder())
+        }
+        var i = 0
+        while (i < chunk.length) {
+            val ch = chunk[i]
+            when (ch) {
+                '\n' -> {
+                    lines.addLast(StringBuilder())
+                    while (lines.size > maxLines) lines.removeFirst()
+                }
+                '\r' -> {
+                    if (i + 1 < chunk.length && chunk[i + 1] == '\n') {
+                        i += 1
+                        lines.addLast(StringBuilder())
+                        while (lines.size > maxLines) lines.removeFirst()
+                    } else {
+                        // Standalone CR overwrites the current line (progress bars, prompts).
+                        lines.last().setLength(0)
+                    }
+                }
+                '\b' -> {
+                    val current = lines.last()
+                    if (current.isNotEmpty()) current.deleteCharAt(current.length - 1)
+                }
+                '\u0007' -> Unit // ignore bell
+                else -> {
+                    val current = lines.last()
+                    if (current.length < MAX_LINE_CHARS) current.append(ch)
+                }
+            }
+            i += 1
+        }
+    }
+
+    fun appendStatusLine(text: String) {
+        startedOutput = true
+        if (lines.isNotEmpty() && lines.last().isNotEmpty()) {
+            lines.addLast(StringBuilder())
+        }
+        lines.addLast(StringBuilder(text))
+        lines.addLast(StringBuilder())
+        while (lines.size > maxLines) lines.removeFirst()
+    }
+
+    fun snapshot(): List<String> = lines.map { it.toString() }
 }
 
 class AndroidSshSessionManager {
@@ -114,6 +185,9 @@ class AndroidSshSessionManager {
     private val mutableSessions = MutableStateFlow<Map<String, AndroidTerminalSession>>(emptyMap())
     val sessions = mutableSessions.asStateFlow()
     private val controls = mutableMapOf<String, SessionControl>()
+    private val flusher = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "android-ssh-flush").apply { isDaemon = true }
+    }
 
     fun connect(connection: AndroidServerConnection): String {
         synchronized(lock) {
@@ -182,6 +256,8 @@ class AndroidSshSessionManager {
         control.closed = true
         control.hostKeyDecision.countDown()
         synchronized(control) {
+            control.flushTask?.cancel(false)
+            control.flushTask = null
             runCatching { control.channel?.disconnect() }
             runCatching { control.session?.disconnect() }
         }
@@ -197,6 +273,8 @@ class AndroidSshSessionManager {
             control.closed = true
             control.hostKeyDecision.countDown()
             synchronized(control) {
+                control.flushTask?.cancel(false)
+                control.flushTask = null
                 runCatching { control.channel?.disconnect() }
                 runCatching { control.session?.disconnect() }
                 control.channel = null
@@ -271,7 +349,7 @@ class AndroidSshSessionManager {
             while (!control.closed && channel.isConnected) {
                 val count = input.read(buffer)
                 if (count < 0) break
-                if (count > 0) appendOutput(control.id, String(buffer, 0, count, StandardCharsets.UTF_8))
+                if (count > 0) queueOutput(control, String(buffer, 0, count, StandardCharsets.UTF_8))
             }
         } catch (error: Throwable) {
             if (!control.closed) {
@@ -291,7 +369,10 @@ class AndroidSshSessionManager {
             }
         } finally {
             control.closed = true
+            flushBufferNow(control)
             synchronized(control) {
+                control.flushTask?.cancel(false)
+                control.flushTask = null
                 runCatching { control.channel?.disconnect() }
                 runCatching { control.session?.disconnect() }
                 control.channel = null
@@ -304,6 +385,29 @@ class AndroidSshSessionManager {
         }
     }
 
+    private fun queueOutput(control: SessionControl, chunk: String) {
+        synchronized(control) {
+            control.buffer.append(chunk)
+            if (control.flushTask == null || control.flushTask?.isDone == true) {
+                control.flushTask = flusher.schedule(
+                    { flushBufferNow(control) },
+                    OUTPUT_COALESCE_MILLIS,
+                    TimeUnit.MILLISECONDS,
+                )
+            }
+        }
+    }
+
+    private fun flushBufferNow(control: SessionControl) {
+        val snapshot = synchronized(control) {
+            control.flushTask = null
+            control.buffer.snapshot()
+        }
+        update(control.id) { current ->
+            current.copy(lines = snapshot, revision = current.revision + 1)
+        }
+    }
+
     private fun setAwaitingHostKey(control: SessionControl, prompt: AndroidHostKeyPrompt) {
         update(control.id) { current -> current.copy(status = "awaiting_host_key", hostKeyPrompt = prompt) }
     }
@@ -313,14 +417,21 @@ class AndroidSshSessionManager {
     }
 
     private fun setStatus(sessionId: String, status: String, error: String = "") {
-        update(sessionId) { current -> current.copy(status = status, error = error, hostKeyPrompt = null) }
-        if (error.isNotBlank()) appendOutput(sessionId, "\n[$error]\n")
-    }
-
-    private fun appendOutput(sessionId: String, content: String) {
+        val control = controlOrNull(sessionId)
+        val lines = if (control != null && error.isNotBlank()) {
+            synchronized(control) {
+                control.buffer.appendStatusLine("[$error]")
+                control.buffer.snapshot()
+            }
+        } else null
         update(sessionId) { current ->
-            val appended = current.output + content
-            current.copy(output = if (appended.length > MAX_TERMINAL_OUTPUT_CHARS) appended.takeLast(MAX_TERMINAL_OUTPUT_CHARS) else appended)
+            current.copy(
+                status = status,
+                error = error,
+                hostKeyPrompt = null,
+                lines = lines ?: current.lines,
+                revision = current.revision + 1,
+            )
         }
     }
 
@@ -346,6 +457,8 @@ class AndroidSshSessionManager {
         @Volatile var closed = false
         @Volatile var hostKeyApproved = false
         val hostKeyDecision = CountDownLatch(1)
+        val buffer = TerminalLineBuffer()
+        var flushTask: ScheduledFuture<*>? = null
         var session: Session? = null
         var channel: ChannelShell? = null
     }

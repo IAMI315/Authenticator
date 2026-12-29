@@ -8,5 +8,15 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "vendor-react", test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: "vendor-mui", test: /node_modules[\\/](@mui|@emotion)[\\/]/, priority: 20 },
+          ],
+        },
+      },
+    },
   },
 });

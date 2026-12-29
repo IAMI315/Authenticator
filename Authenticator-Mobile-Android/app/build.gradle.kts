@@ -37,8 +37,8 @@ android {
         applicationId = "com.authenticatordesktop.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 45
-        versionName = "1.4.32"
+        versionCode = 46
+        versionName = "1.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }
